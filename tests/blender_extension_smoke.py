@@ -839,8 +839,41 @@ with tempfile.TemporaryDirectory() as temporary:
         assert collection.hide_render == (level > 0)
     settings.import_inferred_lods = False
 
+    settings.asset_kind = "STAGE"
+    assert len(settings.results) == 67
+    settings.search_text = "Ground Zero"
+    ground_zero = settings.results[settings.result_index]
+    assert (
+        ground_zero.virtual_path
+        == "common/stage/stage01/s01a00l"
+    )
+    assert ground_zero.resolved_name == "Ground Zero"
+    assert ground_zero.name == (
+        "Ground Zero  (s01a00l)  [Act 1: Liquid Sun]"
+    )
+    settings.search_text = "Middle East Infiltration"
+    assert (
+        settings.results[settings.result_index].virtual_path
+        == "common/stage/stage01/s01a00l"
+    )
+    settings.search_text = "Red Zone NW Sector"
+    assert (
+        settings.results[settings.result_index].virtual_path
+        == "common/stage/stage01/s01a05l"
+    )
+    settings.search_text = "s01a00l"
+    assert (
+        settings.results[settings.result_index].virtual_path
+        == "common/stage/stage01/s01a00l"
+    )
+
     settings.asset_kind = "MISSION"
     assert len(settings.results) > 5
+    settings.search_text = "Act 1: Liquid Sun"
+    assert (
+        settings.results[settings.result_index].virtual_path
+        == "common/stage/stage01/s01"
+    )
     settings.search_text = "stage05/s20"
     settings.import_materials = False
     settings.stage_bone_limit = 32
@@ -859,6 +892,10 @@ with tempfile.TemporaryDirectory() as temporary:
         if collection.get("mgs4_mission_path")
         == "common/stage/stage05/s20"
     )
+    assert (
+        mission_collection["mgs4_level_name"]
+        == "USS Missouri / Outer Haven"
+    )
     stage_collections = {
         collection.get("mgs4_stage_path"): collection
         for collection in mission_collection.children
@@ -868,6 +905,10 @@ with tempfile.TemporaryDirectory() as temporary:
         "common/stage/stage05/s20a10l",
     }
     environment = stage_collections["common/stage/stage05/s20a10l"]
+    assert (
+        environment["mgs4_level_name"]
+        == "USS Missouri vs. Outer Haven"
+    )
     imported_stage_paths = {
         collection.get("mgs4_virtual_path")
         for collection in environment.children
@@ -937,6 +978,7 @@ with tempfile.TemporaryDirectory() as temporary:
         "common/stage/stage04/s04a75l/cache/00174953.mdn",
     }
     approach = stage_collections["common/stage/stage05/s20a00l"]
+    assert approach["mgs4_level_name"] == "USS Missouri"
     instances = [
         obj
         for obj in approach.objects

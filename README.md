@@ -60,6 +60,8 @@ were added for the images.
   manifest instead of limiting map assembly to MDNs stored in the local cache.
 - Provides a searchable archive browser for models, motion archives, complete
   stage areas, and multi-area mission groups.
+- Maps Stage Area and Mission codes to their English retail names while
+  retaining the original codes in labels and search results.
 - Hides structurally validated lower model LODs from the asset browser by
   default and can import complete inferred LOD chains into separate
   collections.
@@ -92,9 +94,11 @@ configured Blender cache. The game installation is read-only.
 1. Open the **MGS4** tab in the 3D View sidebar.
 2. Choose **Models**, **Animations**, **Stage Areas**, or **Missions**.
 3. The selected asset type is indexed and listed automatically. Enter a stage
-   code, friendly name, virtual path fragment, or hexadecimal asset hash to
-   refine the list. The refresh button re-indexes the installed archives and
-   reloads name dictionaries when needed.
+   code, retail level name, friendly asset name, virtual path fragment, or
+   hexadecimal asset hash to refine the list. Stage Areas and Missions show
+   their readable name together with the original code. The refresh button
+   re-indexes the installed archives and reloads name dictionaries when
+   needed.
 4. Select a result and click **Import Selected MGS4 Asset**.
 
 The bundled Solideye alias dictionary is loaded and validated automatically

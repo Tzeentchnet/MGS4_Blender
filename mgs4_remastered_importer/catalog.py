@@ -14,6 +14,7 @@ from .formats.mdn import MdnModel
 from .formats.mtar import MotionArchive, parse_mtar
 from .formats.vpak import VpakArchive
 from .inferred_lods import inferred_lod_chain
+from .level_names import mission_label, stage_area_label
 
 
 MODEL: Final = "MODEL"
@@ -51,11 +52,9 @@ class AssetRecord:
     @property
     def label(self) -> str:
         if self.kind == STAGE:
-            parts = self.virtual_path.strip("/").split("/")
-            return f"{parts[-2]} / {parts[-1]}"
+            return stage_area_label(self.virtual_path)
         if self.kind == MISSION:
-            parts = self.virtual_path.strip("/").split("/")
-            return f"{parts[-2]} / {parts[-1]} mission"
+            return mission_label(self.virtual_path)
         return self.virtual_path
 
 

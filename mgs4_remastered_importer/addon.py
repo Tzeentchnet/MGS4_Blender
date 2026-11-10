@@ -49,6 +49,8 @@ from .formats.mdn import MdnModel, parse_mdn
 from .formats.mtar import parse_mtar
 from .formats.texture import TextureResolver
 from .inferred_lods import is_inferred_lod_lower
+from .level_names import mission_name as retail_mission_name
+from .level_names import stage_area_aliases, stage_area_name
 
 
 DEFAULT_GAME_ROOT = (
@@ -375,6 +377,7 @@ def _result_matches(item: MGS4AssetResult, query: str) -> bool:
     return (
         not normalized_query
         or normalized_query in item.virtual_path.lower()
+        or normalized_query in item.resolved_name.lower()
         or normalized_query in item.searchable_names.lower()
     )
 
@@ -406,6 +409,10 @@ def _asset_resolved_name(
     asset: AssetRecord,
     names: AssetNameRegistry,
 ) -> str:
+    if asset.kind == STAGE:
+        return stage_area_name(asset.virtual_path)
+    if asset.kind == MISSION:
+        return retail_mission_name(asset.virtual_path)
     name_hash = _asset_name_hash(asset)
     return names.display_name(name_hash) if name_hash is not None else ""
 
@@ -460,11 +467,16 @@ def _set_asset_result(
         and names.custom_name(name_hash) is not None
     )
     item.resolved_name = _asset_resolved_name(asset, names)
-    item.searchable_names = (
-        "\n".join(names.searchable_names(name_hash))
-        if name_hash is not None
-        else ""
-    )
+    if name_hash is not None:
+        item.searchable_names = "\n".join(
+            names.searchable_names(name_hash)
+        )
+    elif asset.kind == STAGE:
+        item.searchable_names = "\n".join(
+            stage_area_aliases(asset.virtual_path)
+        )
+    else:
+        item.searchable_names = ""
     item.size = asset.size
 
 
@@ -1285,9 +1297,15 @@ class MGS4_OT_import_selected(Operator):
 
         if asset.kind == MISSION:
             root["mgs4_mission_path"] = asset.virtual_path
+            level_name = retail_mission_name(asset.virtual_path)
+            if level_name:
+                root["mgs4_level_name"] = level_name
             stages = catalog.mission_stages(asset.virtual_path)
         else:
             root["mgs4_stage_path"] = asset.virtual_path
+            level_name = stage_area_name(asset.virtual_path)
+            if level_name:
+                root["mgs4_level_name"] = level_name
             stages = (asset,)
 
         totals = _StageImportResult(0, 0, 0, 0, 0, 0, [], [], None)
@@ -1298,6 +1316,9 @@ class MGS4_OT_import_selected(Operator):
                     f"MGS4_{stage_name}"
                 )
                 stage_collection["mgs4_stage_path"] = stage.virtual_path
+                level_name = stage_area_name(stage.virtual_path)
+                if level_name:
+                    stage_collection["mgs4_level_name"] = level_name
                 root.children.link(stage_collection)
             else:
                 stage_collection = root

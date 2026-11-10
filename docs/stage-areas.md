@@ -6,6 +6,10 @@ A Stage Area is a synthetic catalog asset assembled from several game
 resources sharing the same chapter and area path. It is not one standalone
 file.
 
+The asset browser displays the mapped English area name together with the
+original stage code and act title. Both forms remain searchable; see
+[Level names](./level-names.md) for the complete mapping.
+
 Implementations:
 
 - Catalog and inference:
@@ -186,8 +190,8 @@ limit.
 
 ## Collection metadata
 
-The stage root receives `mgs4_stage_path`. Imported model collections also
-receive:
+The stage root receives `mgs4_stage_path` and, when its code is mapped,
+`mgs4_level_name`. Imported model collections also receive:
 
 | Property | Meaning |
 | --- | --- |

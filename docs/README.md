@@ -20,6 +20,10 @@ Missions. Materials and textures are imported as part of a model, but have a
 separate reference because their lookup and conversion pipeline is
 independent of MDN geometry.
 
+[Level names](./level-names.md) maps the internal Stage Area and Mission
+codes to their English retail names and documents the explicitly labeled
+internal resource groups.
+
 ## Supporting formats
 
 [Archive containers](./archive-containers.md) describes the PC `VPAK`

@@ -39,6 +39,14 @@ from mgs4_remastered_importer.inferred_lods import (
     inferred_lod_lower_hashes,
     is_inferred_lod_lower,
 )
+from mgs4_remastered_importer.level_names import (
+    mission_label,
+    mission_name,
+    mission_name_for_stage,
+    stage_area_aliases,
+    stage_area_label,
+    stage_area_name,
+)
 
 
 INSTALL_ROOT = Path(
@@ -364,6 +372,56 @@ class CatalogFilterTests(unittest.TestCase):
         )
 
 
+class LevelNameTests(unittest.TestCase):
+    def test_stage_area_name_and_label_preserve_the_code(self):
+        virtual_path = "common/stage/stage01/s01a00l"
+        self.assertEqual(stage_area_name(virtual_path), "Ground Zero")
+        self.assertEqual(
+            mission_name_for_stage(virtual_path),
+            "Act 1: Liquid Sun",
+        )
+        self.assertEqual(
+            stage_area_label(virtual_path),
+            "Ground Zero  (s01a00l)  [Act 1: Liquid Sun]",
+        )
+        self.assertEqual(
+            AssetRecord(STAGE, virtual_path, None, 0).label,
+            "Ground Zero  (s01a00l)  [Act 1: Liquid Sun]",
+        )
+        self.assertEqual(
+            stage_area_aliases(virtual_path),
+            ("Middle East Infiltration",),
+        )
+
+    def test_mission_name_and_label_preserve_the_code(self):
+        virtual_path = r"common\stage\stage04\s04"
+        self.assertEqual(mission_name(virtual_path), "Act 4: Twin Suns")
+        self.assertEqual(
+            mission_label(virtual_path),
+            r"Act 4: Twin Suns  (s04)  [stage04]",
+        )
+
+    def test_internal_stage_groups_are_named_explicitly(self):
+        self.assertEqual(
+            stage_area_name("common/stage/stage00/mg_extra"),
+            "Internal: Extra Shared Assets",
+        )
+        self.assertEqual(
+            stage_area_name("common/stage/stage00/r_sna01"),
+            "Internal: Snake Resident Assets",
+        )
+
+    def test_unknown_level_codes_keep_the_previous_fallback_label(self):
+        self.assertEqual(
+            stage_area_label("common/stage/stage99/unknown"),
+            "stage99 / unknown",
+        )
+        self.assertEqual(
+            mission_label("common/stage/stage99/s99"),
+            "stage99 / s99 mission",
+        )
+
+
 @unittest.skipUnless(STAGE_PAK.is_file(), "MGS4 installation is not available")
 class InstalledAssetTests(unittest.TestCase):
     @classmethod
@@ -376,6 +434,25 @@ class InstalledAssetTests(unittest.TestCase):
         self.assertGreater(len(catalog.search(MOTION, limit=0)), 200)
         self.assertGreater(len(catalog.search(STAGE, limit=0)), 60)
         self.assertGreater(len(catalog.search(MISSION, limit=0)), 5)
+
+    def test_every_catalog_level_has_a_mapped_name(self):
+        catalog = GameCatalog(INSTALL_ROOT)
+        stages = catalog.search(STAGE, limit=0)
+        missions = catalog.search(MISSION, limit=0)
+        self.assertEqual(len(stages), 67)
+        self.assertEqual(len(missions), 10)
+        self.assertEqual(
+            [stage.virtual_path for stage in stages if not stage_area_name(
+                stage.virtual_path
+            )],
+            [],
+        )
+        self.assertEqual(
+            [mission.virtual_path for mission in missions if not mission_name(
+                mission.virtual_path
+            )],
+            [],
+        )
 
     def test_catalog_falls_back_to_compatible_chapter_motion(self):
         catalog = GameCatalog(INSTALL_ROOT)

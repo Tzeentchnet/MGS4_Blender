@@ -5,6 +5,10 @@
 A Mission is a catalog grouping of related Stage Areas. It is not a game file
 and has no independent binary parser.
 
+The browser displays and searches the English act or sequence name while
+retaining the mission code. The complete mission and Stage Area mapping is in
+[Level names](./level-names.md).
+
 Implementations:
 
 - Grouping: [`catalog.py`](../mgs4_remastered_importer/catalog.py)
@@ -41,8 +45,8 @@ MGS4_COMMON_STAGE_STAGE05_S20
 `- MGS4_COMMON_STAGE_STAGE05_S20A10L
 ```
 
-The mission root stores `mgs4_mission_path`. Every child stores its own
-`mgs4_stage_path`.
+The mission root stores `mgs4_mission_path` and `mgs4_level_name`. Every child
+stores its own `mgs4_stage_path` and mapped `mgs4_level_name`.
 
 Each child is assembled through the complete Stage Area pipeline described in
 [Stage areas](./stage-areas.md), including GCX/GEOM placement, manifest
