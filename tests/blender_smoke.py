@@ -2090,6 +2090,10 @@ with tempfile.TemporaryDirectory() as temporary:
         archive_name=Path(chapter_motion_asset.virtual_path).name,
     )
     assert len(chapter_animated.actions) == 3
+    assert chapter_animated.omitted_clips == (
+        chapter_motion.source_motion_count - 3
+    )
+    assert chapter_animated.omitted_clips > 0
     assert not chapter_animated.missing_bones
     assert chapter_animated.actions[0].name == "0084802F_0000_0048326B"
     chapter_mesh_object = max(
@@ -2129,6 +2133,45 @@ with tempfile.TemporaryDirectory() as temporary:
         )
     )
     assert chapter_deformation > 0.01
+
+    # Blender drops duplicate faces; the remaining ones must keep their own
+    # source material.
+    duplicate_face_asset = next(
+        asset
+        for asset in chapter_catalog.search(MODEL, limit=0)
+        if asset.virtual_path
+        == "common/stage/stage01/s00a00l/cache/00f3a334.mdn"
+    )
+    duplicate_face_model = parse_mdn(chapter_catalog.read(duplicate_face_asset))
+    duplicate_face_import = import_mdn_model(
+        bpy.context,
+        duplicate_face_model,
+        name="MGS4_DUPLICATE_FACES",
+    )
+    removed_faces = 0
+    for scene_object in duplicate_face_import.objects:
+        if scene_object.type != "MESH":
+            continue
+        geometry = duplicate_face_model.meshes[scene_object["mgs4_mesh_index"]]
+        face_materials = {}
+        for triangle, material_index in zip(
+            geometry.triangles,
+            geometry.triangle_materials,
+        ):
+            face_materials.setdefault(frozenset(triangle), set()).add(
+                duplicate_face_model.materials[material_index].name_hash
+            )
+        polygons = scene_object.data.polygons
+        removed_faces += len(geometry.triangles) - len(polygons)
+        assert all(
+            scene_object.data.materials[polygon.material_index][
+                "mgs4_name_hash"
+            ]
+            & 0xFFFFFFFF
+            in face_materials[frozenset(polygon.vertices)]
+            for polygon in polygons
+        )
+    assert removed_faces > 0
 
 print(
     "MGS4_BLENDER_SMOKE_OK",

@@ -82,3 +82,5 @@ root only when every area produces zero models.
   therefore cannot enter a Mission group.
 - A failure in one model or placement is reported while other areas continue;
   this can produce a partial mission hierarchy.
+- A failure while reading an area's GCX, GEOM, or `data.cnf` stops the whole
+  mission and leaves the areas imported so far in the scene.

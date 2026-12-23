@@ -23,11 +23,13 @@ from .asset_names import (
     AssetNameRegistry,
     asset_hash_from_path,
     format_asset_hash,
+    load_name_wordlist,
 )
 from .blender_import import (
     LAYER_MODE_CONSERVATIVE,
     LAYER_MODE_PREVIEW,
     MaterialImportOptions,
+    MotionImportResult,
     game_transform_matrix,
     import_mdn_model,
     import_motion_archive,
@@ -47,7 +49,7 @@ from .errors import MGS4Error
 from .formats.common import uint32_to_int32
 from .formats.mdn import MdnModel, parse_mdn
 from .formats.mtar import parse_mtar
-from .formats.texture import TextureResolver
+from .formats.texture import TextureResolver, ensure_writable_cache
 from .inferred_lods import is_inferred_lod_lower
 from .level_names import mission_name as retail_mission_name
 from .level_names import stage_area_aliases, stage_area_name
@@ -84,6 +86,7 @@ _catalogs: dict[str, GameCatalog] = {}
 _resolvers: dict[tuple[str, str], TextureResolver] = {}
 _pending_asset_refreshes: dict[int, Callable[[], float | None]] = {}
 _asset_name_registry: AssetNameRegistry | None = None
+_asset_name_error = ""
 
 
 def _game_root_updated(_preferences, context) -> None:
@@ -348,13 +351,34 @@ def _material_options(
 
 
 def _asset_names(*, force: bool = False) -> AssetNameRegistry:
-    global _asset_name_registry
+    global _asset_name_registry, _asset_name_error
     if _asset_name_registry is None or force:
         _asset_name_registry = AssetNameRegistry.load(
             BUNDLED_ASSET_NAMES,
             USER_ASSET_NAMES,
         )
+        _asset_name_error = ""
     return _asset_name_registry
+
+
+def _asset_names_or_bundled(*, force: bool = False) -> AssetNameRegistry:
+    """Load asset names, ignoring an unusable custom-name file.
+
+    Operators that write names must use ``_asset_names(force=True)`` instead,
+    so that they fail rather than overwrite a file that could not be read.
+    """
+    global _asset_name_registry, _asset_name_error
+    try:
+        return _asset_names(force=force)
+    except AssetNameError as exc:
+        _asset_name_registry = AssetNameRegistry(
+            bundled_names=load_name_wordlist(BUNDLED_ASSET_NAMES),
+            custom_names={},
+            user_path=USER_ASSET_NAMES,
+        )
+        _asset_name_error = f"Custom asset names were not loaded: {exc}"
+        print(f"MGS4 importer: {_asset_name_error}")
+        return _asset_name_registry
 
 
 def _catalog(context, *, refresh: bool = False) -> GameCatalog:
@@ -510,7 +534,7 @@ def _refresh_asset_results(
     )
     settings.catalog_error = ""
     try:
-        names = _asset_names(force=force)
+        names = _asset_names_or_bundled(force=force)
         results = _catalog(context, refresh=force).search(
             settings.asset_kind,
             limit=0,
@@ -578,6 +602,7 @@ def _resolver(context, catalog: GameCatalog) -> TextureResolver:
     )
     resolver = _resolvers.get(key)
     if resolver is None:
+        ensure_writable_cache(cache_root)
         resolver = TextureResolver(catalog.data_root, cache_root)
         _resolvers[key] = resolver
     return resolver
@@ -622,6 +647,12 @@ def _report_model_warnings(operator: Operator, warnings: tuple[str, ...]) -> Non
     if len(warnings) > 3:
         preview += f"; and {len(warnings) - 3} more"
     operator.report({"WARNING"}, preview)
+
+
+def _omitted_clips_note(result: MotionImportResult) -> str:
+    if not result.omitted_clips:
+        return ""
+    return f"; Action Limit left out {result.omitted_clips} more clips"
 
 
 def _asset_from_result(item: MGS4AssetResult) -> AssetRecord:
@@ -859,6 +890,7 @@ class MGS4_OT_import_selected(Operator):
     bl_idname = "mgs4.import_selected"
     bl_label = "Import Selected MGS4 Asset"
     bl_description = "Import the selected virtual model, motion archive, or stage"
+    bl_options = {"REGISTER", "UNDO"}
 
     def _import_model(
         self,
@@ -934,7 +966,8 @@ class MGS4_OT_import_selected(Operator):
                     f"; skipped {result.skipped_clips}"
                     if result.skipped_clips
                     else ""
-                ),
+                )
+                + _omitted_clips_note(result),
             )
         return result
 
@@ -1239,9 +1272,15 @@ class MGS4_OT_import_selected(Operator):
                         instance["mgs4_property_hash"] = uint32_to_int32(
                             placement.property_hash
                         )
+                    # Without a reference the model is already built in world
+                    # coordinates, so its origin is the right place for it.
                     if (
                         placement.position is None
                         and placement.rotation is None
+                        and (
+                            placement.effect_hash is not None
+                            or placement.property_hash is not None
+                        )
                     ):
                         unresolved_transforms += 1
                         instance["mgs4_unresolved_transform"] = True
@@ -1291,6 +1330,9 @@ class MGS4_OT_import_selected(Operator):
         catalog: GameCatalog,
         asset: AssetRecord,
     ) -> None:
+        if context.scene.mgs4_importer.import_materials:
+            # Fail before creating collections if the cache is unusable.
+            _resolver(context, catalog)
         group_name = asset.virtual_path.replace("/", "_").upper()
         root = bpy.data.collections.new(f"MGS4_{group_name}")
         (context.collection or context.scene.collection).children.link(root)
@@ -1430,6 +1472,7 @@ class MGS4_OT_import_selected(Operator):
                             message += (
                                 f"; imported {len(motion_result.actions)} actions "
                                 f"from {Path(motion_asset.virtual_path).name}"
+                                f"{_omitted_clips_note(motion_result)}"
                             )
                     except MGS4Error as exc:
                         report_level = {"WARNING"}
@@ -1447,7 +1490,7 @@ class MGS4_OT_import_selected(Operator):
                 self._import_stage_group(context, catalog, asset)
             else:
                 raise MGS4Error(f"Unsupported catalog asset type: {asset.kind}")
-        except MGS4Error as exc:
+        except (OSError, MGS4Error) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         return {"FINISHED"}
@@ -1556,7 +1599,11 @@ class MGS4_OT_import_mtar(Operator, ImportHelper):
         if not result.actions:
             self.report({"ERROR"}, "No motion tracks matched the selected armature")
             return {"CANCELLED"}
-        self.report({"INFO"}, f"Imported {len(result.actions)} actions")
+        self.report(
+            {"INFO"},
+            f"Imported {len(result.actions)} actions"
+            f"{_omitted_clips_note(result)}",
+        )
         return {"FINISHED"}
 
 
@@ -1595,6 +1642,8 @@ class MGS4_PT_importer(Panel):
         row.operator("mgs4.search_assets", text="", icon="FILE_REFRESH")
         if settings.catalog_error:
             search.label(text=settings.catalog_error, icon="ERROR")
+        if _asset_name_error:
+            search.label(text=_asset_name_error, icon="ERROR")
         search.template_list(
             "MGS4_UL_asset_results",
             "",
@@ -1677,7 +1726,7 @@ CLASSES = (
 
 
 def register():
-    _asset_names(force=True)
+    _asset_names_or_bundled(force=True)
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.mgs4_importer = PointerProperty(type=MGS4SceneSettings)
@@ -1685,7 +1734,7 @@ def register():
 
 
 def unregister():
-    global _asset_name_registry
+    global _asset_name_registry, _asset_name_error
     _cancel_pending_asset_refreshes()
     bpy.types.TOPBAR_MT_file_import.remove(_menu_import)
     del bpy.types.Scene.mgs4_importer
@@ -1694,3 +1743,4 @@ def unregister():
     _catalogs.clear()
     _resolvers.clear()
     _asset_name_registry = None
+    _asset_name_error = ""

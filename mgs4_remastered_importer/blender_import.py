@@ -66,6 +66,9 @@ class MotionImportResult:
     actions: tuple[bpy.types.Action, ...]
     skipped_clips: int
     missing_bones: tuple[str, ...]
+    # Clips in the source archive that were never decoded, such as those
+    # beyond the Action Limit.
+    omitted_clips: int = 0
 
 
 @dataclass(slots=True)
@@ -1366,6 +1369,7 @@ def _create_mesh_data(
     name: str,
     geometry,
     scale: float,
+    material_slots: dict[int, int],
 ) -> bpy.types.Mesh:
     mesh = bpy.data.meshes.new(name)
     vertices = _game_vectors(geometry.vertices, scale)
@@ -1393,6 +1397,19 @@ def _create_mesh_data(
         mesh.polygons.foreach_set(
             "loop_total",
             np.full(polygon_count, 3, dtype=np.int32),
+        )
+        # Assign materials before validation, which removes duplicate faces and
+        # would otherwise leave the remaining indices out of step.
+        mesh.polygons.foreach_set(
+            "material_index",
+            np.fromiter(
+                (
+                    material_slots.get(material_index, 0)
+                    for material_index in geometry.triangle_materials
+                ),
+                dtype=np.int32,
+                count=polygon_count,
+            ),
         )
 
     mesh.validate(clean_customdata=False)
@@ -1438,8 +1455,6 @@ def import_mdn_model(
 
     for mesh_index, geometry in enumerate(model.meshes):
         mesh_name = f"{name}_Mesh_{mesh_index:03d}"
-        mesh = _create_mesh_data(mesh_name, geometry, scale)
-
         used_materials = sorted(
             {
                 material_index
@@ -1447,27 +1462,17 @@ def import_mdn_model(
                 if 0 <= material_index < len(materials)
             }
         )
-        local_materials = {}
+        mesh = _create_mesh_data(
+            mesh_name,
+            geometry,
+            scale,
+            {
+                material_index: slot
+                for slot, material_index in enumerate(used_materials)
+            },
+        )
         for material_index in used_materials:
-            local_materials[material_index] = len(mesh.materials)
             mesh.materials.append(materials[material_index])
-        if mesh.polygons:
-            material_indices = np.zeros(len(mesh.polygons), dtype=np.int32)
-            source_count = min(
-                len(geometry.triangle_materials),
-                len(mesh.polygons),
-            )
-            material_indices[:source_count] = np.fromiter(
-                (
-                    local_materials.get(source_material_index, 0)
-                    for source_material_index in geometry.triangle_materials[
-                        :source_count
-                    ]
-                ),
-                dtype=np.int32,
-                count=source_count,
-            )
-            mesh.polygons.foreach_set("material_index", material_indices)
 
         mesh_object = bpy.data.objects.new(mesh_name, mesh)
         target_collection = (
@@ -1673,4 +1678,5 @@ def import_motion_archive(
         actions=tuple(actions),
         skipped_clips=skipped_clips,
         missing_bones=tuple(sorted(missing_bones)),
+        omitted_clips=max(0, archive.source_motion_count - len(archive.clips)),
     )

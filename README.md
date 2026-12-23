@@ -72,8 +72,16 @@ were added for the images.
 
 ## Install
 
-1. Build or use `dist/mgs4_remastered_importer-1.3.0.zip`.
-2. In Blender 5.2, open **Edit > Preferences > Extensions**.
+Blender 5.2 or newer is required. The integration tests pass on 5.2.2 and
+5.3.0.
+
+1. Download a ZIP from the
+   [releases page](https://github.com/Tzeentchnet/MGS4_Blender/releases), or
+   build one from source with `python .\build_extension.py`, which writes it to
+   `dist/`. Version 1.3.0 and older lack the retail level names, the fixes
+   for importing `s02a50l` and `s04a65l`, and corrected model placement. If
+   1.3.1 is not on the releases page yet, build it from source.
+2. In Blender, open **Edit > Preferences > Extensions**.
 3. Use the menu in the upper-right and choose **Install from Disk**.
 4. Select the ZIP and enable **MGS4 Remastered Importer**.
 
@@ -115,7 +123,9 @@ To name an unresolved asset or override a bundled name:
 
 Custom names take priority, apply to every occurrence of the same hash, and
 are stored as `asset_names.json` under Blender's user configuration folder.
-They do not modify the game installation. **Import Names** merges another
+They do not modify the game installation. If that file is damaged, the panel
+shows a warning and bundled names are used until it is repaired or removed; the
+file is never overwritten in that state. **Import Names** merges another
 exported JSON dictionary; enable **Overwrite Existing Names** in the file
 browser when imported entries should replace current custom names. **Export
 Names** writes only the user's custom entries, making additions easy to share.
@@ -203,10 +213,12 @@ Installed-game Model imports enable **Import Animations** by default. For a
 skinned MDN, the importer searches MTARs in the same virtual cache directory
 and requires every motion bone to exist in the model skeleton. When that cache
 has no compatible archive, it falls back to MTARs elsewhere in the same stage
-chapter. It imports one best match, preferring an exact skeleton, then the
+chapter, and then to caches holding another copy of the same model. It imports
+one best match, preferring an exact skeleton, then the
 greatest bone coverage, and then the largest clip library. **Action Limit**
-controls how many Actions are created from that archive. Disable **Import
-Animations** to import only the model.
+controls how many Actions are created from that archive; it defaults to 100,
+and 0 imports every clip. The import message says how many clips the limit left
+out. Disable **Import Animations** to import only the model.
 
 For animation results, select the matching imported armature first. MTAR names
 and model names are hashes; matching archives normally live in the same stage
@@ -264,9 +276,8 @@ Detailed format and Blender conversion notes are available in the
 
 - Stage import covers direct and `foreach` GCX model references, direct
   positions/directions, and transforms addressed through GEOM property
-  effects. Some runtime-generated placements refer to unresolved properties or
-  other systems such as `LA2`; these are imported at their model origin and
-  marked with `mgs4_unresolved_transform` instead of being silently omitted.
+  effects, including those of streamed sections. A reference that cannot be found
+  leaves the model at its origin, marked with `mgs4_unresolved_transform`.
 - Auxiliary environment inference is deliberately conservative: local and
   `data.cnf`-declared candidates must be static, spatially authored away from
   the model origin, and contiguous with explicit stage geometry. Local runtime
@@ -290,24 +301,42 @@ Detailed format and Blender conversion notes are available in the
 
 ## Development and validation
 
+The tests read real assets from the default installation path. Set `MGS4_ROOT`
+to use another location. Run all commands from the repository root.
+
 Run the standalone parser tests:
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-Run the Blender integration smoke test:
+Run the Blender integration smoke test. Without `--python-exit-code 1`,
+Blender exits with code 0 even when an assertion fails:
 
 ```powershell
-& 'D:\Blender Foundation\Blender 5.2\blender.exe' `
-  --background --factory-startup `
-  --python 'D:\Github\MGS4_Blender\tests\blender_smoke.py'
+$blender = 'D:\Blender Foundation\Blender 5.2\blender.exe'
+& $blender --background --factory-startup --python-exit-code 1 `
+  --python .\tests\blender_smoke.py
 ```
 
 Build the installable ZIP:
 
 ```powershell
 python .\build_extension.py
+```
+
+Validate the ZIP, then test it as an installed extension. The test changes
+add-on preferences and saves custom asset names, so point
+`BLENDER_USER_RESOURCES` at a scratch profile first:
+
+```powershell
+$env:BLENDER_USER_RESOURCES = Join-Path $env:TEMP 'mgs4-blender-test'
+$zip = '.\dist\mgs4_remastered_importer-1.3.1.zip'
+& $blender --command extension validate $zip
+& $blender --command extension install-file -r user_default -e $zip
+& $blender --background --python-exit-code 1 `
+  --python .\tests\blender_extension_smoke.py
+Remove-Item Env:BLENDER_USER_RESOURCES
 ```
 
 The integration tests read real assets from the configured installation but do

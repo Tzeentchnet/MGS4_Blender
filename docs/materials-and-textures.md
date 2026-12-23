@@ -214,7 +214,8 @@ non-metallic.
 ### Texture nodes
 
 - Every resolved texture receives an Image Texture, UV Map, and Mapping node.
-- MDN scale and offset values drive the Mapping node.
+- MDN scale and offset values drive the Mapping node. Every model in the PC
+  release stores the identity transform, so other values are untested.
 - `diffuse`, `layer`, `environment`, and `secondary_color` roles use sRGB
   Images. Normal, specular, opacity, incidence, gradient, and unknown roles
   use Non-Color Images.
@@ -361,6 +362,11 @@ Each tree uses `txn_up.1.pak` and `txn_up.2.pak` as descriptor indexes and
 When the same hash exists in both regions, the model's preferred region wins;
 otherwise the first available source is used.
 
+The current stage is not considered. In 259 hash-and-region pairs, descriptors
+for different stages give the same hash different dimensions. The first
+descriptor in archive order is used, and in 58 of those pairs it is not the
+largest version.
+
 ## TXN descriptor layout
 
 TXN descriptors are big-endian.
@@ -398,7 +404,8 @@ Materialized files use:
 
 Existing non-empty files are reused. New files are written to a
 process-specific temporary path and atomically replaced into the final
-location.
+location. The cache folder is checked before an import creates any collections,
+and an unwritable folder is reported as an error.
 
 The cache root also contains `.mgs4-texture-sources-v1.json`, a versioned index
 of TXN texture hashes and their `TextureData.pak` blob paths. It avoids

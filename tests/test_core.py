@@ -24,11 +24,23 @@ from mgs4_remastered_importer.catalog import (
     infer_exterior_stage_models,
     select_default_motion,
 )
-from mgs4_remastered_importer.errors import FormatError
-from mgs4_remastered_importer.formats.common import uint32_to_int32
+from mgs4_remastered_importer.errors import FormatError, TextureCacheError
+from mgs4_remastered_importer.formats.common import strcode, uint32_to_int32
+from mgs4_remastered_importer.formats.gcx import (
+    GcxDocument,
+    _ScriptDecoder,
+    extract_section_geometries,
+    extract_stage_layout,
+    parse_gcx,
+)
+from mgs4_remastered_importer.formats.geom import GeomEffect, GeomEffects
 from mgs4_remastered_importer.formats.mdn import parse_mdn
 from mgs4_remastered_importer.formats.mtar import MotionArchive, parse_mtar
-from mgs4_remastered_importer.formats.texture import TextureResolver, _write_tga
+from mgs4_remastered_importer.formats.texture import (
+    TextureResolver,
+    _write_tga,
+    ensure_writable_cache,
+)
 from mgs4_remastered_importer.formats.vpak import (
     VpakArchive,
     decompress_lz4_block,
@@ -256,6 +268,251 @@ class Lz4Tests(unittest.TestCase):
             decompress_lz4_block(b"\x10a\x01\x00", 4)
         with self.assertRaises(FormatError):
             decompress_lz4_block(b"", -1)
+
+
+class GcxDecoderTests(unittest.TestCase):
+    @staticmethod
+    def _strcode(value: int) -> bytes:
+        return b"\x06" + value.to_bytes(3, "little")
+
+    @classmethod
+    def _command(cls, name_hash: int, body: bytes = b"") -> bytes:
+        header = cls._strcode(name_hash) if name_hash else b""
+        content = b"\x01\x00\x00" + bytes((len(header),)) + header + body
+        return bytes((0x6D, len(content))) + content
+
+    @staticmethod
+    def _parameter(letter: str, name_hash: int, values: bytes) -> bytes:
+        content = letter.encode("ascii") + name_hash.to_bytes(3, "little")
+        content += values
+        return bytes((0x5D, len(content))) + content
+
+    def test_unnamed_commands_do_not_shift_parent_indices(self):
+        put_stage_model_set = 0x7E641F
+        models = (0x123456, 0x654321)
+        script = _ScriptDecoder(
+            self._command(0)
+            + self._command(
+                0x00ABCD,
+                self._parameter(
+                    "d",
+                    strcode("data"),
+                    b"".join(self._strcode(value) for value in models),
+                )
+                # Literal 1, stored as value + 1 in a short literal tag.
+                + self._parameter("a", strcode("argc"), b"\xC2")
+                + self._command(
+                    put_stage_model_set,
+                    # Argument 1 of the enclosing foreach.
+                    self._parameter("m", strcode("model"), b"\x41"),
+                ),
+            )
+        ).decode()
+
+        self.assertEqual(
+            [command.parent_index for command in script.commands],
+            [None, None, 1],
+        )
+        self.assertEqual(script.commands[1].name_hash, 0x00ABCD)
+        layout = extract_stage_layout(GcxDocument((script,)))
+        self.assertEqual(layout.stage_model_hashes, models)
+        self.assertEqual(layout.placements, ())
+
+    def _foreach_models(self, columns: bytes, rows: bytes, model: bytes):
+        script = _ScriptDecoder(
+            self._command(
+                0x00ABCD,
+                self._parameter("a", strcode("argc"), columns)
+                + self._parameter("r", strcode("repeat"), b"\xC3")
+                + self._parameter("d", strcode("data"), rows)
+                + self._command(
+                    0x7E641F,
+                    self._parameter("m", strcode("model"), model),
+                ),
+            )
+        ).decode()
+        return extract_stage_layout(GcxDocument((script,))).stage_model_hashes
+
+    def test_foreach_entries_without_a_value_keep_their_column(self):
+        models = (0x123456, 0x654321)
+        entries = {
+            "variable": b"\x19\x00\x05\x8C",
+            "string": b"\x07\x03ab\x00",
+            "array lookup": b"\x24\x00\x06\x62\xD9\xC1",
+        }
+        for label, entry in entries.items():
+            with self.subTest(entry=label):
+                rows = b"".join(
+                    self._strcode(0x00AAAA) + entry + self._strcode(model)
+                    for model in models
+                )
+                self.assertEqual(
+                    self._foreach_models(b"\xC4", rows, b"\x43"),
+                    models,
+                )
+                # The entry itself must not be mistaken for a model.
+                self.assertEqual(
+                    self._foreach_models(b"\xC4", rows, b"\x42"),
+                    (),
+                )
+
+    def _placed_positions(self, parameters: bytes):
+        return [
+            placement.position and placement.position[0]
+            for placement in self._place(self._put_object(parameters))
+        ]
+
+    def _put_object(self, parameters: bytes) -> bytes:
+        return self._command(
+            0x07A516,
+            self._parameter("m", strcode("model"), self._strcode(0x123456))
+            + parameters,
+        )
+
+    @staticmethod
+    def _place(commands: bytes):
+        """Read commands using two GEOM files that repeat the same names."""
+
+        def section(offset: float) -> GeomEffects:
+            zero = (0.0, 0.0, 0.0)
+            return GeomEffects(
+                (
+                    GeomEffect(0x0A0A0A, zero, zero, None),
+                    GeomEffect(0x00C1C1, (offset + 1.0, 0.0, 0.0), zero, 0),
+                    GeomEffect(0x00C2C2, (offset + 2.0, 0.0, 0.0), zero, 0),
+                    GeomEffect(0x0B0B0B, zero, zero, None),
+                    GeomEffect(0x00C1C1, (offset + 3.0, 0.0, 0.0), zero, 3),
+                )
+            )
+
+        return extract_stage_layout(
+            GcxDocument((_ScriptDecoder(commands).decode(),)),
+            (section(0.0), section(100.0)),
+        ).placements
+
+    def test_effect_group_places_the_model_at_every_child(self):
+        self.assertEqual(
+            self._placed_positions(
+                self._parameter("e", 0x9B9E62, self._strcode(0x0A0A0A))
+            ),
+            [1.0, 2.0, 101.0, 102.0],
+        )
+
+    def test_property_pair_selects_the_child_of_its_group(self):
+        self.assertEqual(
+            self._placed_positions(
+                self._parameter(
+                    "p",
+                    strcode("prop"),
+                    self._strcode(0x0B0B0B) + self._strcode(0x00C1C1),
+                )
+            ),
+            [3.0, 103.0],
+        )
+
+    def test_breakable_object_places_only_its_intact_model(self):
+        placements = self._place(
+            self._command(
+                0x9396D5,
+                self._parameter("p", 0x34BAF7, self._strcode(0x0A0A0A))
+                + self._parameter(
+                    "m",
+                    strcode("model"),
+                    b"".join(
+                        self._strcode(value)
+                        for value in (0x111111, 0x222222, 0x333333)
+                    ),
+                ),
+            )
+        )
+        self.assertEqual(
+            [(item.model_hash, item.position[0]) for item in placements],
+            [(0x111111, x) for x in (1.0, 2.0, 101.0, 102.0)],
+        )
+
+    def test_object_effect_places_the_model_at_a_named_point(self):
+        placements = self._place(
+            self._command(
+                0x192604,
+                self._parameter("p", 0x9C3EAB, self._strcode(0x00C2C2))
+                + self._parameter(
+                    "m", strcode("model"), self._strcode(0x111111)
+                ),
+            )
+        )
+        self.assertEqual(
+            [item.position[0] for item in placements], [2.0, 102.0]
+        )
+
+    def test_two_commands_do_not_stack_copies_of_a_model(self):
+        model = self._parameter("m", strcode("model"), self._strcode(0x123456))
+        group = self._strcode(0x0B0B0B)
+        placements = self._place(
+            self._put_object(self._parameter("e", 0x9B9E62, group))
+            + self._command(
+                0x2808D7, model + self._parameter("p", 0x34BAF7, group)
+            )
+        )
+        self.assertEqual(
+            [(item.command_hash, item.position[0]) for item in placements],
+            [(0x07A516, 3.0), (0x07A516, 103.0)],
+        )
+
+    def test_unknown_reference_stays_unresolved(self):
+        self.assertEqual(
+            self._placed_positions(
+                self._parameter("e", 0x9B9E62, self._strcode(0x00DEAD))
+            ),
+            [None],
+        )
+
+    def test_streamed_sections_are_read_from_the_load_command(self):
+        rows = (
+            self._strcode(0xC8731A)
+            + b"\x01\x83\x21"
+            + self._strcode(0xC8771A)
+            + b"\xC2"
+        )
+        script = _ScriptDecoder(
+            self._command(
+                0x00ABCD,
+                self._parameter("a", strcode("argc"), b"\xC3")
+                + self._parameter("d", strcode("data"), rows)
+                + self._command(
+                    0x6569FE,
+                    self._parameter("M", 0x92D665, b"\x41")
+                    + self._parameter("s", strcode("slot"), b"\x42"),
+                ),
+            )
+        ).decode()
+        self.assertEqual(
+            extract_section_geometries(GcxDocument((script,))),
+            ((0x2183, 0xC8731A), (0x1, 0xC8771A)),
+        )
+
+    def test_foreach_ignores_rows_beyond_its_repeat_count(self):
+        models = (0x123456, 0x654321, 0x00CAFE)
+        rows = b"".join(self._strcode(model) for model in models)
+        self.assertEqual(
+            self._foreach_models(b"\xC2", rows, b"\x41"),
+            models[:2],
+        )
+
+
+class TextureCacheTests(unittest.TestCase):
+    def test_writable_cache_is_created_without_leftovers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "nested" / "cache"
+            ensure_writable_cache(cache)
+            self.assertTrue(cache.is_dir())
+            self.assertEqual(list(cache.iterdir()), [])
+
+    def test_unusable_cache_is_reported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            blocker = Path(temporary) / "file"
+            blocker.write_bytes(b"")
+            with self.assertRaisesRegex(TextureCacheError, "not writable"):
+                ensure_writable_cache(blocker / "cache")
 
 
 class TextureConversionTests(unittest.TestCase):
@@ -609,6 +866,66 @@ class InstalledAssetTests(unittest.TestCase):
             },
         )
 
+    def test_layouts_with_unnamed_script_commands(self):
+        catalog = GameCatalog(INSTALL_ROOT)
+        # These scripts previously caused an endless loop and an IndexError.
+        expected = {
+            "common/stage/stage02/s02a50l": (14, 125),
+            "common/stage/stage04/s04a65l": (13, 0),
+        }
+        for prefix, (model_count, placement_count) in expected.items():
+            with self.subTest(prefix=prefix):
+                resources = catalog.stage_resources(prefix)
+                for resource in resources.scripts:
+                    for script in parse_gcx(catalog.read(resource)).scripts:
+                        for index, command in enumerate(script.commands):
+                            # Checked before the layout, which would hang on
+                            # a cyclic parent chain.
+                            self.assertLess(
+                                -1
+                                if command.parent_index is None
+                                else command.parent_index,
+                                index,
+                            )
+                layout = catalog.stage_layout(prefix)
+                self.assertEqual(len(layout.stage_model_hashes), model_count)
+                self.assertEqual(len(layout.placements), placement_count)
+
+    def test_every_layout_model_and_position_exists(self):
+        catalog = GameCatalog(INSTALL_ROOT)
+        layouts = 0
+        commands = set()
+        for stage in catalog.assets:
+            if stage.kind != STAGE:
+                continue
+            layout = catalog.stage_layout(stage.virtual_path)
+            if layout is None:
+                continue
+            layouts += 1
+            commands.update(item.command_hash for item in layout.placements)
+            with self.subTest(stage=stage.virtual_path):
+                self.assertEqual(
+                    [
+                        f"{name_hash:08X}"
+                        for name_hash in layout.model_hashes
+                        if catalog.model_for_hash(name_hash, stage.virtual_path)
+                        is None
+                    ],
+                    [],
+                )
+                self.assertEqual(
+                    [
+                        placement
+                        for placement in layout.placements
+                        if placement.position is None
+                        and (placement.effect_hash or placement.property_hash)
+                    ],
+                    [],
+                )
+        self.assertGreater(layouts, 0)
+        # Breakable and interactive objects must not be skipped.
+        self.assertLessEqual({0x9396D5, 0x2808D7, 0x9EF3C9, 0x192604}, commands)
+
     def test_mission_groups_stage_areas_and_direct_placements(self):
         catalog = GameCatalog(INSTALL_ROOT)
         mission = catalog.search(MISSION, "stage05/s20", limit=1)[0]
@@ -685,6 +1002,13 @@ class InstalledAssetTests(unittest.TestCase):
             self.assertIn(path.suffix.lower(), {".dds", ".tga"})
             if path.suffix.lower() == ".dds":
                 self.assertEqual(path.read_bytes()[:4], b"DDS ")
+
+            with (
+                mock.patch.object(Path, "write_bytes", side_effect=OSError(28, "full")),
+                self.assertRaisesRegex(TextureCacheError, "Cannot cache texture"),
+            ):
+                path.unlink()
+                resolver.materialize(texture_hash)
 
             cached_resolver = TextureResolver(DATA_ROOT, temporary)
             with mock.patch.object(

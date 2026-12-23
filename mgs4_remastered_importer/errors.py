@@ -8,3 +8,7 @@ class FormatError(MGS4Error):
 
 class AssetNotFoundError(MGS4Error):
     """Raised when a requested game asset cannot be resolved."""
+
+
+class TextureCacheError(MGS4Error):
+    """Raised when the texture cache folder cannot be used."""

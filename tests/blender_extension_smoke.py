@@ -996,6 +996,60 @@ with tempfile.TemporaryDirectory() as temporary:
         (6.05, 1.4375, 2.85),
     }
 
+    assert "UNDO" in addon_module.MGS4_OT_import_selected.bl_options
+
+    # An unusable texture cache is reported before anything is imported.
+    blocker = Path(temporary) / "blocker"
+    blocker.write_bytes(b"")
+    preferences.cache_root = str(blocker / "cache")
+    settings.search_text = ""
+    settings.import_materials = True
+    for asset_kind, virtual_path in (
+        ("MODEL", shot_shell_path),
+        ("MISSION", "common/stage/stage05/s20"),
+    ):
+        settings.asset_kind = asset_kind
+        choose_result(virtual_path)
+        existing_collections = len(bpy.data.collections)
+        try:
+            bpy.ops.mgs4.import_selected()
+        except RuntimeError as exc:
+            assert "is not writable" in str(exc)
+        else:
+            raise AssertionError("an unusable texture cache was accepted")
+        assert len(bpy.data.collections) == existing_collections
+    preferences.cache_root = temporary
+
+    # A damaged custom-name file must neither block registration nor be
+    # overwritten. Registering again invalidates `settings`, so this is last.
+    object_count = len(bpy.data.objects)
+    damaged_names = Path(temporary) / "damaged_asset_names.json"
+    damaged_names.write_text("{broken", encoding="utf-8")
+    addon_module.unregister()
+    addon_module.USER_ASSET_NAMES = damaged_names
+    try:
+        addon_module.register()
+        assert "damaged_asset_names.json" in addon_module._asset_name_error
+        assert (
+            addon_module._asset_names().display_name(0x00E1A168)
+            == original_shot_shell_name
+        )
+        try:
+            bpy.ops.mgs4.set_asset_name(
+                name="replacement",
+                name_hash="00E1A168",
+            )
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("a damaged name dictionary was overwritten")
+        assert damaged_names.read_text(encoding="utf-8") == "{broken"
+    finally:
+        addon_module.USER_ASSET_NAMES = original_user_asset_names
+        addon_module._asset_names(force=True)
+    assert not addon_module._asset_name_error
+    assert len(bpy.data.objects) == object_count
+
 print(
     "MGS4_EXTENSION_SMOKE_OK",
     addon_key,

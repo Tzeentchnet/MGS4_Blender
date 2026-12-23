@@ -153,7 +153,9 @@ unsigned value is required.
 The parser API can select a set of clip hashes and can stop after a maximum
 number of decoded clips. The Blender UI exposes an Action Limit, defaulting to
 100; zero imports every clip. The same limit applies to the single archive
-chosen during automatic Model import.
+chosen during automatic Model import. Parsing stops at the limit, and the
+import message reports how many clips were left out. Of the 237 stage
+MTARs in the PC release, 49 hold more than 100 clips.
 
 Tracks whose bone hashes are absent from the armature are skipped and
 reported. The remaining tracks still produce a valid Action.

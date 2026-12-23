@@ -8,7 +8,7 @@ import struct
 from typing import Final
 import warnings
 
-from ..errors import AssetNotFoundError, FormatError
+from ..errors import AssetNotFoundError, FormatError, TextureCacheError
 from .vpak import VpakArchive, VpakRecord
 
 
@@ -258,6 +258,19 @@ def _write_tga(path: Path, payload: bytes, width: int, height: int) -> None:
     pixels[2::4] = source[1::4]
     pixels[3::4] = source[0::4]
     path.write_bytes(bytes(header) + pixels)
+
+
+def ensure_writable_cache(cache_root: str | Path) -> None:
+    root = Path(cache_root)
+    probe = root / f".mgs4-write-test-{os.getpid()}"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe.write_bytes(b"")
+        probe.unlink()
+    except OSError as exc:
+        raise TextureCacheError(
+            f"Texture cache folder {root} is not writable: {exc}"
+        ) from exc
 
 
 class TextureResolver:
@@ -580,8 +593,17 @@ class TextureResolver:
                 f"{source.format:02X}.{extension}"
             )
         )
+        try:
+            self._write_texture(target, source)
+        except OSError as exc:
+            raise TextureCacheError(
+                f"Cannot cache texture {texture_hash:08X} as {target}: {exc}"
+            ) from exc
+        return target, source
+
+    def _write_texture(self, target: Path, source: TextureSource) -> None:
         if target.is_file() and target.stat().st_size > 18:
-            return target, source
+            return
 
         target.parent.mkdir(parents=True, exist_ok=True)
         payload = self._fetch_payload(source)
@@ -602,10 +624,9 @@ class TextureResolver:
             else:
                 raise FormatError(
                     f"Unsupported texture format 0x{source.format:X} "
-                    f"for {texture_hash:08X}"
+                    f"for {source.texture_hash:08X}"
                 )
             temporary.replace(target)
         finally:
             if temporary.exists():
                 temporary.unlink()
-        return target, source

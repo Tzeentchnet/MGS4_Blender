@@ -29,6 +29,7 @@ For a path such as `common/stage/stage05/s20a10l`, the catalog joins:
 | `*.mdn` | `common` | Model sources |
 | `*.gcx` | `ww` | Model-set and placement commands |
 | `*.geom` | `common` | Named effect/property transforms |
+| `slot/<id>/cache/*.geom` | Both | Transforms for the sections an area streams in |
 | `data.cnf` | `ww` | Model dependency manifest |
 
 A Stage Area is created only when the common-region path contains at least one
@@ -38,8 +39,10 @@ MDN.
 
 With Use GCX/GEOM Layout enabled:
 
-1. Parse the largest/primary GEOM resource when present.
-2. Parse every GCX resource and merge their stage model sets and placements.
+1. Parse every GCX resource.
+2. Parse the area's own GEOM files, any GEOM its `data.cnf` shares from another
+   folder, and those of its streamed sections. Then merge the stage model sets
+   and placements.
 3. Resolve referenced model hashes, preferring the current stage and then the
    current chapter.
 4. Import static stage model sources.
@@ -58,9 +61,11 @@ GCX uses little-endian container metadata and a tagged script bytecode.
 - The parser reads a terminated definition table.
 - Header offsets identify string and script sections.
 - Defined scripts and the main script are decoded independently.
-- Nested commands retain parent indices.
+- Nested commands retain parent indices. Unnamed commands are kept so that
+  those indices stay valid.
 - Parameters retain their letter, name hash, and literal/strcode/argument
-  values.
+  values. Entries that cannot be evaluated, such as runtime variables, strings,
+  and array lookups, are kept as a single `unresolved` value.
 - Script and definition counts are bounded and every block must advance and
   end at its declared boundary.
 
@@ -73,8 +78,17 @@ It resolves:
 - Direct positions.
 - Packed game-angle directions.
 - Named GEOM effects.
-- `prop` and `prop_pos` property references.
+- GEOM groups (parameter `0x9B9E62`), which place the model at every child.
+- Breakable and interactive objects, which use parameter `0x34BAF7` for a group
+  or `0x9C3EAB` for a single effect. A breakable object lists its intact model
+  followed by the broken pieces; only the intact one is placed.
+- `prop` and `prop_pos` property references. A `prop` with two values is a group
+  followed by the name of one of its children.
 - Values supplied through parent `foreach` data/argument tables.
+
+A `foreach` table is a flat list split into rows of `argc` values, so every
+entry has to occupy exactly one position. `repeat` gives the number of rows to
+run; some tables hold spare rows after those, and they are ignored.
 
 A put-stage-model-set command with no transform contributes static stage model
 hashes. Commands with transforms produce placements.
@@ -95,12 +109,26 @@ Each effect exposes:
 GCX property references can resolve either a direct effect or the children of
 an effect, depending on the command form.
 
+### Streamed sections
+
+Larger areas are split into sections that the game loads as the player moves.
+Their GEOM files are stored outside the area's folder. Script command `0x6569FE`
+lists them: its `slot` parameter is the folder number and parameter `0x92D665`
+is the file name. For example, slot `0x2183` with file `0x00C8731A` is
+`slot/00002183/cache/00c8731a.geom`.
+
+Sections can reuse a name for the same kind of object at different positions.
+The game has only some sections loaded at a time, but the importer builds the
+whole area, so it places one instance per section.
+
 Other GEOM chunks are validated but not converted.
 
 ## Placement instances
 
 Placed models are imported once as a source collection, then unlinked from the
 visible stage hierarchy. Empty Blender objects instance that collection.
+When several commands put the same model in exactly the same place, only one
+instance is created.
 
 The transform conversion applies:
 
@@ -108,8 +136,10 @@ The transform conversion applies:
 - Configured position scale.
 - Basis conversion for XYZ Euler rotation.
 
-If neither position nor rotation resolves, the instance remains at the model
-origin and receives `mgs4_unresolved_transform`.
+A command with no position or reference places a model that is already built in
+world coordinates, so the instance stays at the model origin. If a command names
+a GEOM reference that cannot be found, the instance also stays there, but it is
+reported and receives `mgs4_unresolved_transform`.
 
 ### Instance custom properties
 
@@ -117,9 +147,9 @@ origin and receives `mgs4_unresolved_transform`.
 | --- | --- |
 | `mgs4_model_hash` | Referenced MDN hash |
 | `mgs4_command_hash` | GCX placement command |
-| `mgs4_effect_hash` | GEOM effect reference, when present |
+| `mgs4_effect_hash` | GEOM effect or group reference, when present |
 | `mgs4_property_hash` | GEOM property reference, when present |
-| `mgs4_unresolved_transform` | No position or rotation was resolved |
+| `mgs4_unresolved_transform` | The named GEOM reference was not found |
 
 The hidden source collection receives `mgs4_instance_source`.
 
@@ -212,8 +242,11 @@ The stage collection records:
 - Collision geometry, navigation/routes, lights, particles, and gameplay logic
   are not converted.
 - Only known GCX placement commands and parameter forms are recognized.
-- Runtime-generated placements that depend on unresolved systems such as LA2
-  remain at model origin.
+- Objects made of a main model and separate parts (command `0x9EF3C9`) get only
+  the main model, because where the parts attach is not known.
+- Two kinds of command are recognized but not placed: sky models without a
+  position (`0xCE2D24`) and three uses of `0x9ADA66` in `s02a78l` that have no
+  known reference.
 - GEOM data outside the named-effect chunk is not represented in Blender.
 - Auxiliary and exterior selection is heuristic by design.
 - Stage import assembles existing assets; it does not reproduce runtime

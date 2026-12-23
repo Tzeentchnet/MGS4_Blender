@@ -115,13 +115,19 @@ Face indices are 16-bit values stored in the shared face buffer.
 
 - Sections containing `0xFFFF` restart markers, or whose index count is not a
   multiple of three, are decoded as triangle strips.
-- Other sections are decoded as triangle lists.
+- Other sections are decoded as triangle lists. This rule agrees with the
+  stored primitive type in every PC-release model: list sections carry bit
+  `0x8000`, and the only four strip sections do not.
 - Alternating strip winding is corrected.
 - Degenerate triangles are discarded.
 - Every emitted triangle retains its face-section material index.
 
 The Blender mesh receives only the materials actually referenced by that
 mesh. Source material indices are remapped to its local material slots.
+
+Blender's mesh validation removes duplicate triangles, which 179 of the 4,068
+distinct PC-release models contain. Material indices are assigned before
+validation so that every remaining face keeps its own material.
 
 ## Skeleton and skinning
 
@@ -146,7 +152,10 @@ Direct installed-game Model imports enable **Import Animations** by default.
 When the MDN contains weighted skin data and creates an armature, the importer
 searches the same virtual cache directory for MTAR archives whose complete
 bone table exists in the model skeleton. It imports one best match, preferring
-an exact skeleton, then greater bone coverage, then a larger clip library.
+an exact skeleton, then greater bone coverage, then a larger clip library. If
+that directory has no compatible archive, the search widens to the same stage
+chapter and then to caches holding another copy of the model; see
+[Animations](./animations.md#discovery-and-target-selection).
 
 The shared **Action Limit** controls how many clips are decoded and imported.
 Disable **Import Animations** for a model-only import. Stage, mission, and

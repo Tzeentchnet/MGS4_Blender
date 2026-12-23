@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 import math
 import struct
@@ -39,11 +40,20 @@ _MODEL_HASH: Final = 0x091D13
 _POSITION_HASH: Final = 0x01CE53
 _DIRECTION_HASH: Final = 0x019D92
 _EFFECT_HASH: Final = 0x01A134
+_EFFECT_GROUP_HASH: Final = 0x9B9E62
+# Breakable and interactive objects name their GEOM references differently.
+_OBJECT_EFFECT_HASH: Final = 0x9C3EAB
+_OBJECT_GROUP_HASH: Final = 0x34BAF7
 _MODEL_GLASS_HASH: Final = strcode("model_glass")
 _PROPERTY_POSITION_HASH: Final = strcode("prop_pos")
 _PROPERTY_HASH: Final = strcode("prop")
 _DATA_HASH: Final = strcode("data")
 _ARGUMENT_COUNT_HASH: Final = strcode("argc")
+_REPEAT_HASH: Final = strcode("repeat")
+
+_LOAD_SECTION: Final = 0x6569FE
+_SECTION_GEOMETRY_HASH: Final = 0x92D665
+_SECTION_SLOT_HASH: Final = strcode("slot")
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +141,8 @@ class _ScriptDecoder:
                 raise FormatError(
                     f"GCX decoder stopped advancing at 0x{self.position:X}"
                 )
+        # Unnamed commands stay in the list: parent_index refers to positions
+        # in it, so dropping any would redirect or break later parent lookups.
         return GcxScript(
             tuple(
                 GcxCommand(
@@ -146,7 +158,6 @@ class _ScriptDecoder:
                     command.parent_index,
                 )
                 for command in self.commands
-                if command.name_hash
             )
         )
 
@@ -266,9 +277,34 @@ class _ScriptDecoder:
         previous = self.active_parameter
         self.active_parameter = parameter
         try:
-            self._process_for(start, size)
+            self._read_parameter_values(parameter, start, size)
         finally:
             self.active_parameter = previous
+
+    def _read_parameter_values(
+        self,
+        parameter: _ParameterBuilder,
+        start: int,
+        size: int,
+    ) -> None:
+        # A foreach reads its data by column, so each source entry must stay
+        # exactly one value. Variables and strings record nothing, and array
+        # lookups record their operands, which would shift every later column.
+        end = start + size
+        if end > len(self.data):
+            raise FormatError(
+                f"GCX block at 0x{start:X} extends beyond its script"
+            )
+        while self.position < end:
+            first = len(parameter.values)
+            self._process()
+            if len(parameter.values) != first + 1:
+                parameter.values[first:] = [GcxValue("unresolved", 0)]
+        if self.position != end:
+            raise FormatError(
+                f"GCX block at 0x{start:X} ended at 0x{self.position:X}, "
+                f"expected 0x{end:X}"
+            )
 
     def _read_expression(self) -> None:
         size = self._get_size()
@@ -469,7 +505,8 @@ def _first_literal(parameter: GcxParameter | None) -> int | None:
 def _foreach_data(
     script: GcxScript,
     command: GcxCommand,
-) -> tuple[tuple[GcxValue, ...], int] | None:
+) -> tuple[tuple[GcxValue, ...], int, int] | None:
+    """Return the enclosing foreach's values, column count, and row count."""
     parent_index = command.parent_index
     while parent_index is not None:
         parent = script.commands[parent_index]
@@ -478,7 +515,12 @@ def _foreach_data(
             _parameter(parent, _ARGUMENT_COUNT_HASH)
         )
         if data is not None and argument_count is not None and argument_count > 0:
-            return data.values, argument_count
+            row_count = len(data.values) // argument_count
+            # Some tables hold spare rows after the ones the script runs.
+            repeat = _first_literal(_parameter(parent, _REPEAT_HASH))
+            if repeat is not None and repeat >= 0:
+                row_count = min(row_count, repeat)
+            return data.values, argument_count, row_count
         parent_index = parent.parent_index
     return None
 
@@ -486,7 +528,7 @@ def _foreach_data(
 def _resolve_values(
     parameter: GcxParameter | None,
     row: int | None,
-    foreach_data: tuple[tuple[GcxValue, ...], int] | None,
+    foreach_data: tuple[tuple[GcxValue, ...], int, int] | None,
 ) -> tuple[GcxValue, ...]:
     if parameter is None:
         return ()
@@ -497,7 +539,7 @@ def _resolve_values(
             continue
         if foreach_data is None or row is None:
             continue
-        data, argument_count = foreach_data
+        data, argument_count, _row_count = foreach_data
         if not 1 <= value.value <= argument_count:
             continue
         index = row * argument_count + value.value - 1
@@ -537,43 +579,94 @@ def _game_angle(value: float) -> float:
     return signed * math.pi / 32768.0
 
 
-def _effect_placements(
-    model_hashes: tuple[int, ...],
-    command_hash: int,
-    effect_hash: int,
-    effects_by_hash: dict[int, GeomEffect],
-) -> tuple[StagePlacement, ...]:
-    effect = effects_by_hash.get(effect_hash)
-    if effect is None:
+class _EffectLookup:
+    """Find named transforms across an area's GEOM files.
+
+    Streamed sections can repeat a name at their own positions, so lookups
+    return one match per file.
+    """
+
+    def __init__(self, sources: Sequence[GeomEffects]):
+        self._sources = tuple(
+            (source.by_hash(), source.children_by_hash()) for source in sources
+        )
+
+    def named(self, name_hash: int) -> tuple[GeomEffect, ...]:
         return tuple(
-            StagePlacement(
-                model_hash,
+            by_hash[name_hash]
+            for by_hash, _children in self._sources
+            if name_hash in by_hash
+        )
+
+    def children(self, group_hash: int) -> tuple[GeomEffect, ...]:
+        return tuple(
+            effect
+            for _by_hash, children in self._sources
+            for effect in children.get(group_hash, ())
+        )
+
+    def child(self, group_hash: int, name_hash: int) -> tuple[GeomEffect, ...]:
+        matches = []
+        for _by_hash, children in self._sources:
+            match = next(
+                (
+                    effect
+                    for effect in children.get(group_hash, ())
+                    if effect.name_hash == name_hash
+                ),
                 None,
-                None,
-                command_hash,
-                effect_hash=effect_hash,
             )
-            for model_hash in model_hashes
+            if match is not None:
+                matches.append(match)
+        return tuple(matches)
+
+
+def extract_section_geometries(
+    document: GcxDocument,
+) -> tuple[tuple[int, int], ...]:
+    """Return (slot folder, GEOM hash) for each section an area streams in."""
+    sections = []
+    for script in document.scripts:
+        for command in script.commands:
+            if command.name_hash != _LOAD_SECTION:
+                continue
+            foreach_data = _foreach_data(script, command)
+            for row in range(foreach_data[2] if foreach_data is not None else 1):
+                slot, geometry = (
+                    _hash_value(
+                        _resolve_values(
+                            _parameter(command, name_hash),
+                            row,
+                            foreach_data,
+                        )
+                    )
+                    for name_hash in (_SECTION_SLOT_HASH, _SECTION_GEOMETRY_HASH)
+                )
+                if slot and geometry:
+                    sections.append((slot, geometry))
+    return tuple(dict.fromkeys(sections))
+
+
+def unique_placements(
+    placements: Iterable[StagePlacement],
+) -> tuple[StagePlacement, ...]:
+    """Drop repeats, including the same model put in one spot by two commands."""
+    unique = {}
+    for placement in placements:
+        key = (
+            placement
+            if placement.position is None and placement.rotation is None
+            else (placement.model_hash, placement.position, placement.rotation)
         )
-    return tuple(
-        StagePlacement(
-            model_hash,
-            effect.position,
-            effect.rotation,
-            command_hash,
-            effect_hash=effect_hash,
-        )
-        for model_hash in model_hashes
-    )
+        unique.setdefault(key, placement)
+    return tuple(unique.values())
 
 
 def extract_stage_layout(
     document: GcxDocument,
-    effects: GeomEffects | None = None,
+    effects: Sequence[GeomEffects] = (),
 ) -> StageLayout:
-    effects = effects or GeomEffects(())
-    effects_by_hash = effects.by_hash()
-    effect_children = effects.children_by_hash()
+    lookup = _EffectLookup(effects)
     stage_hashes: list[int] = []
     placements: list[StagePlacement] = []
 
@@ -582,16 +675,18 @@ def extract_stage_layout(
             if command.name_hash not in _MODEL_PLACEMENT_COMMANDS:
                 continue
             foreach_data = _foreach_data(script, command)
-            row_count = 1
-            if foreach_data is not None:
-                values, argument_count = foreach_data
-                row_count = len(values) // argument_count
+            row_count = foreach_data[2] if foreach_data is not None else 1
 
             model_parameter = _parameter(command, _MODEL_HASH, "m")
             glass_parameter = _parameter(command, _MODEL_GLASS_HASH)
             position_parameter = _parameter(command, _POSITION_HASH, "p")
             direction_parameter = _parameter(command, _DIRECTION_HASH, "d")
-            effect_parameter = _parameter(command, _EFFECT_HASH, "e")
+            effect_parameter = _parameter(
+                command, _EFFECT_HASH, "e"
+            ) or _parameter(command, _OBJECT_EFFECT_HASH, "p")
+            group_parameter = _parameter(
+                command, _EFFECT_GROUP_HASH, "e"
+            ) or _parameter(command, _OBJECT_GROUP_HASH, "p")
             property_parameter = _parameter(command, _PROPERTY_POSITION_HASH)
             property_uses_children = property_parameter is not None
             if property_parameter is None:
@@ -599,6 +694,8 @@ def extract_stage_layout(
 
             for row in range(row_count):
                 row_value = row if foreach_data is not None else None
+                # Breakable objects list their intact model first, followed by
+                # the broken pieces, so only the first model is placed.
                 model_hashes = tuple(
                     dict.fromkeys(
                         value
@@ -651,12 +748,20 @@ def extract_stage_layout(
                         foreach_data,
                     )
                 )
-                property_hash = _hash_value(
+                group_hash = _hash_value(
                     _resolve_values(
-                        property_parameter,
+                        group_parameter,
                         row_value,
                         foreach_data,
-                    ),
+                    )
+                )
+                property_values = _resolve_values(
+                    property_parameter,
+                    row_value,
+                    foreach_data,
+                )
+                property_hash = _hash_value(
+                    property_values,
                     last=not property_uses_children,
                 )
 
@@ -664,6 +769,7 @@ def extract_stage_layout(
                     position is not None
                     or rotation is not None
                     or effect_hash != 0
+                    or group_hash != 0
                     or property_hash != 0
                 )
                 if (
@@ -673,53 +779,50 @@ def extract_stage_layout(
                     stage_hashes.extend(model_hashes)
                     continue
 
+                transforms: tuple[GeomEffect, ...] = ()
                 if effect_hash:
-                    placements.extend(
-                        _effect_placements(
-                            model_hashes,
-                            command.name_hash,
-                            effect_hash,
-                            effects_by_hash,
-                        )
+                    transforms = lookup.named(effect_hash)
+                elif group_hash:
+                    # The group itself has no position: the model is placed
+                    # at each of its children.
+                    transforms = lookup.children(group_hash)
+                elif property_hash and property_uses_children:
+                    transforms = lookup.children(property_hash)
+                elif property_hash:
+                    # Written as a name, or as its group followed by the name.
+                    transforms = lookup.child(
+                        _hash_value(property_values), property_hash
                     )
+                if not transforms and property_hash and not effect_hash:
+                    transforms = lookup.named(property_hash)
+
+                reference_hash = effect_hash or group_hash
+                if transforms:
+                    resolved = [
+                        (effect.position, effect.rotation) for effect in transforms
+                    ]
+                elif reference_hash:
+                    resolved = [(None, None)]
+                elif command.name_hash == _NEW_PUT_OBJECT or has_transform:
+                    resolved = [(position, rotation)]
+                else:
                     continue
-
-                if property_hash:
-                    property_effects = (
-                        effect_children.get(property_hash, ())
-                        if property_uses_children
-                        else ()
+                placements.extend(
+                    StagePlacement(
+                        model_hash,
+                        item_position,
+                        item_rotation,
+                        command.name_hash,
+                        effect_hash=reference_hash or None,
+                        property_hash=(
+                            None if reference_hash else property_hash or None
+                        ),
                     )
-                    if not property_effects:
-                        direct = effects_by_hash.get(property_hash)
-                        property_effects = (direct,) if direct is not None else ()
-                    if property_effects:
-                        for effect in property_effects:
-                            for model_hash in model_hashes:
-                                placements.append(
-                                    StagePlacement(
-                                        model_hash,
-                                        effect.position,
-                                        effect.rotation,
-                                        command.name_hash,
-                                        property_hash=property_hash,
-                                    )
-                                )
-                        continue
-
-                if command.name_hash == _NEW_PUT_OBJECT or has_transform:
-                    for model_hash in model_hashes:
-                        placements.append(
-                            StagePlacement(
-                                model_hash,
-                                position,
-                                rotation,
-                                command.name_hash,
-                                property_hash=property_hash or None,
-                            )
-                        )
+                    for item_position, item_rotation in resolved
+                    for model_hash in model_hashes
+                )
 
     return StageLayout(
         tuple(dict.fromkeys(stage_hashes)),
-        tuple(dict.fromkeys(placements)),
+        unique_placements(placements),
     )

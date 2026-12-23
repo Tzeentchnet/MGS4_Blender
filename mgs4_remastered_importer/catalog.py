@@ -8,8 +8,15 @@ from typing import Final, Mapping, Sequence
 
 from .errors import AssetNotFoundError, FormatError
 from .formats.common import strcode_from_name
-from .formats.gcx import StageLayout, extract_stage_layout, parse_gcx
-from .formats.geom import GeomEffects, parse_geom_effects
+from .formats.gcx import (
+    GcxDocument,
+    StageLayout,
+    extract_section_geometries,
+    extract_stage_layout,
+    parse_gcx,
+    unique_placements,
+)
+from .formats.geom import parse_geom_effects
 from .formats.mdn import MdnModel
 from .formats.mtar import MotionArchive, parse_mtar
 from .formats.vpak import VpakArchive
@@ -26,6 +33,11 @@ _RESOURCE: Final = "RESOURCE"
 _STAGE_PATH = re.compile(
     r"^(?P<region>common|ww)/stage/(?P<chapter>stage[^/]+)/"
     r"(?P<stage>[^/]+)/",
+    re.IGNORECASE,
+)
+_GEOMETRY_PATH = re.compile(
+    r"^(?:common|ww)/stage/(?:[^/]+/)*(?P<folder>[^/]+)/cache/"
+    r"(?P<name>[^/]+\.geom)$",
     re.IGNORECASE,
 )
 _MISSION_CODE = re.compile(r"^(?P<mission>s\d+)a", re.IGNORECASE)
@@ -266,6 +278,7 @@ class GameCatalog:
         self._stage_assets: dict[str, tuple[AssetRecord, ...]] = {}
         self._stage_resources: dict[str, StageResources] = {}
         self._stage_manifests: dict[str, StageManifest] = {}
+        self._geometries_by_folder: dict[tuple[str, str], AssetRecord] = {}
         self._mission_stages: dict[str, tuple[AssetRecord, ...]] = {}
         self._models_by_hash: dict[int, tuple[AssetRecord, ...]] = {}
         self._models_by_path: dict[str, AssetRecord] = {}
@@ -335,6 +348,21 @@ class GameCatalog:
                         model_hashes.setdefault(
                             strcode_from_name(asset.virtual_path), []
                         ).append(asset)
+
+                geometry_match = _GEOMETRY_PATH.match(record.name)
+                if geometry_match is not None:
+                    self._geometries_by_folder.setdefault(
+                        (
+                            geometry_match.group("folder").lower(),
+                            geometry_match.group("name").lower(),
+                        ),
+                        AssetRecord(
+                            _RESOURCE,
+                            record.name,
+                            pak_path,
+                            record.uncompressed_size,
+                        ),
+                    )
 
                 match = _STAGE_PATH.match(record.name)
                 if match is None:
@@ -732,24 +760,57 @@ class GameCatalog:
             models.append(record)
         return tuple(models)
 
+    def _layout_geometries(
+        self,
+        resources: StageResources,
+        documents: tuple[GcxDocument, ...],
+    ) -> tuple[AssetRecord, ...]:
+        """Return an area's own, shared, and streamed-section GEOM files."""
+        references = []
+        for configuration in resources.configurations:
+            for line in self.read(configuration).decode("ascii", "replace").splitlines():
+                parts = line.strip().replace("\\", "/").lower().split("/")
+                if (
+                    len(parts) == 5
+                    and parts[:2] == ["", ".."]
+                    and parts[4].endswith(".geom")
+                ):
+                    references.append((parts[2], parts[4]))
+        for document in documents:
+            references.extend(
+                (f"{slot:08x}", f"{geometry:08x}.geom")
+                for slot, geometry in extract_section_geometries(document)
+            )
+        records = (self._geometries_by_folder.get(item) for item in references)
+        return tuple(
+            dict.fromkeys(
+                (
+                    *resources.geometries,
+                    *(record for record in records if record is not None),
+                )
+            )
+        )
+
     def stage_layout(self, prefix: str) -> StageLayout | None:
         resources = self.stage_resources(prefix)
         if not resources.scripts:
             return None
-        effects = (
-            parse_geom_effects(self.read(resources.geometries[0]))
-            if resources.geometries
-            else GeomEffects(())
+        documents = tuple(
+            parse_gcx(self.read(script)) for script in resources.scripts
+        )
+        effects = tuple(
+            parse_geom_effects(self.read(geometry))
+            for geometry in self._layout_geometries(resources, documents)
         )
         stage_hashes = []
         placements = []
-        for script in resources.scripts:
-            layout = extract_stage_layout(parse_gcx(self.read(script)), effects)
+        for document in documents:
+            layout = extract_stage_layout(document, effects)
             stage_hashes.extend(layout.stage_model_hashes)
             placements.extend(layout.placements)
         return StageLayout(
             tuple(dict.fromkeys(stage_hashes)),
-            tuple(dict.fromkeys(placements)),
+            unique_placements(placements),
         )
 
     def read(self, asset: AssetRecord) -> bytes:
