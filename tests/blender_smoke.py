@@ -2114,8 +2114,12 @@ with tempfile.TemporaryDirectory() as temporary:
         ("/00d43c7f.mdn", {0x005A32A2: ("BLENDED", True)}),
         # DXT1 decals fade by vertex alpha alone.
         ("/00f52c77.mdn", {0x006DF0EE: ("NONE", True)}),
-        # Layered variants with flag 0x00010000 mix layers by vertex alpha.
+        # With flag 0x00010000 the game's shaders ignore opacity.
         ("/00230750.mdn", {0x00C27C89: ("NONE", False)}),
+        ("/0005da18.mdn", {0x0072AB60: ("NONE", False)}),
+        # Vertex alpha dims car glass and hides an unused pane entirely.
+        ("/00a765d4.mdn", {0x008EF33C: ("NONE", True)}),
+        ("/00da7e0c.mdn", {0x00D04B41: ("BLENDED", True)}),
     ):
         blend_asset = next(
             asset

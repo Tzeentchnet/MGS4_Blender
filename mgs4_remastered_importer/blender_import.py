@@ -126,6 +126,7 @@ class _MaterialVertexColorSupport:
     rgb: bool
     alpha: bool
     alpha_fade: bool
+    # All users have vertex colors, and some alpha is below one.
     alpha_partial: bool = False
 
 
@@ -806,6 +807,7 @@ def _material_vertex_color_support(
     usage: list[list[_MaterialVertexColorSupport]] = [
         [] for _material in model.materials
     ]
+    has_colors = [True] * len(model.materials)
     for geometry in model.meshes:
         material_triangles: dict[int, list[tuple[int, int, int]]] = {}
         for triangle, material_index in zip(
@@ -823,6 +825,7 @@ def _material_vertex_color_support(
         )
         for material_index, triangles in material_triangles.items():
             if not has_vertex_colors:
+                has_colors[material_index] = False
                 support = _MaterialVertexColorSupport(False, False, False)
             else:
                 vertex_indices = {
@@ -859,9 +862,12 @@ def _material_vertex_color_support(
             alpha_fade=bool(values) and any(
                 value.alpha_fade for value in values
             ),
-            alpha_partial=any(value.alpha_partial for value in values),
+            alpha_partial=(
+                has_colors[material_index]
+                and any(value.alpha_partial for value in values)
+            ),
         )
-        for values in usage
+        for material_index, values in enumerate(usage)
     )
 
 
@@ -1161,25 +1167,25 @@ def _material_inferred_detail_decals(
     vertex_support: tuple[_MaterialVertexColorSupport, ...],
     mesh_alpha_modes: tuple[str | None, ...],
 ) -> tuple[bool, ...]:
-    """Match decals whose vertex alpha fades them out toward their edges."""
+    """Match decals and glass that vertex alpha fades out.
+
+    The game picks environment shaders by material flags. With flag 0x00010000
+    they write an opacity of one, and vertex alpha only mixes layers. Without
+    it they write diffuse alpha times vertex alpha.
+    """
     return tuple(
-        render_families[material_index] == frozenset({0x15})
-        and vertex_support[material_index].alpha
-        and (
-            (
-                (material.flags, material.texture_count)
-                in _DETAIL_DECAL_SIGNATURES
-                and vertex_support[material_index].alpha_fade
-            )
-            or (
-                mesh_alpha_modes[material_index] == _DIFFUSE_ALPHA_BLENDED
-                and vertex_support[material_index].alpha_partial
-                and _is_environment_surface(material)
-                # Layered variants with this bit mix layers by vertex alpha.
-                and not (
-                    material.flags & 0x00010000 and material.flags & 0xFF
-                )
-            )
+        (
+            _is_environment_surface(material)
+            and not material.flags & 0x00010000
+            and mesh_alpha_modes[material_index] == _DIFFUSE_ALPHA_BLENDED
+            and vertex_support[material_index].alpha_partial
+        )
+        or (
+            (material.flags, material.texture_count)
+            in _DETAIL_DECAL_SIGNATURES
+            and render_families[material_index] == frozenset({0x15})
+            and vertex_support[material_index].alpha
+            and vertex_support[material_index].alpha_fade
         )
         for material_index, material in enumerate(model.materials)
     )
@@ -1370,9 +1376,12 @@ def _connect_material_presentation(
     use_sky_brightness = (
         use_horizon_blend and texture_outputs.missing_count == 0
     )
+    # A decal may have zero alpha everywhere, which hides it as in the game.
     use_vertex_alpha = (
-        (options.use_vertex_alpha or inferred_detail_decal)
-        and vertex_support.alpha
+        (
+            inferred_detail_decal
+            or options.use_vertex_alpha and vertex_support.alpha
+        )
         and not use_horizon_blend
         and cloud_dome_parameters is None
     )

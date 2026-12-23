@@ -291,15 +291,20 @@ non-metallic.
   signs, plaster patches, snow, and grime. Other meshes that share the material
   receive their own copy of it, which is never blended on render-family
   `0x10`. The rule for environment surfaces below lists their flags.
-- Blended environment surfaces on render-family `0x15` are decals, and vertex
-  alpha below one fades them out. Across the PC release it falls to zero along
-  their outer edges and rarely inside. It is connected even when the general
-  **Vertex Color Alpha** option is off. An alpha-capable diffuse texture is
-  multiplied by vertex alpha; DXT1 materials use vertex alpha alone. Layered
-  variants other than `0x00` with flag `0x00010000` are excluded because solid
-  meshes use their vertex alpha to mix layers. They blend by diffuse alpha
-  only, so their DXT1 decals stay opaque.
-- Decals can be very faint. The sand on `0083FC48` averages 12% opacity.
+- Vertex alpha below one also fades blended environment surfaces, most often
+  toward the edges of decals. It is connected even when the general **Vertex
+  Color Alpha** option is off. An alpha-capable diffuse texture is multiplied
+  by vertex alpha; DXT1 materials use vertex alpha alone.
+- Vertex alpha never fades environment surfaces with flag `0x00010000`, such as
+  the skylights on `0090CD19` and the control panel `00230750`. A table in the
+  game's executable selects a shader by material flags. The `0x0010xxxx` and
+  `0x0012xxxx` shaders write `diffuse alpha * vertex alpha` as opacity, while
+  the `0x0011xxxx` and `0x0013xxxx` shaders always write one. In the layered
+  shaders that use it, vertex alpha mixes the layer over the diffuse color by
+  `layer alpha * vertex alpha`. The importer does not reproduce that mix.
+- Decals can be very faint. The sand on `0083FC48` averages 12% opacity. A few
+  surfaces, such as `MGS4_MAT_00D04B41` on `00DA7E0C`, have zero vertex alpha
+  everywhere and are invisible.
 - Single-texture variant `0x30` and two-texture variant `0x31` materials with
   an alpha-capable source use the diffuse image alpha as a vegetation-card
   mask. They use Blender's dithered
@@ -544,7 +549,7 @@ unsigned value is required.
 | Material | `mgs4_layer_mode` | Conservative or first-layer presentation |
 | Material | `mgs4_vertex_color_available` | All users have meaningful vertex RGB |
 | Material | `mgs4_vertex_alpha_available` | All users have meaningful vertex alpha |
-| Material | `mgs4_inferred_detail_decal` | Decal whose vertex alpha fades it out |
+| Material | `mgs4_inferred_detail_decal` | Decal or glass that vertex alpha fades out |
 | Material | `mgs4_vertex_color_enabled` | Vertex RGB is connected |
 | Material | `mgs4_vertex_alpha_enabled` | Vertex alpha is connected |
 | Material | `mgs4_cloud_dome_blend` | Two cloud layers are mixed over the sky of a `0x00100061` cloud dome |
