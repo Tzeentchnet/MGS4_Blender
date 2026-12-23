@@ -243,7 +243,8 @@ class MGS4SceneSettings(PropertyGroup):
             (
                 LAYER_MODE_CONSERVATIVE,
                 "Conservative",
-                "Use the diffuse texture for Base Color and keep layers inspectable",
+                "Mix layers over the diffuse texture where the game's formula is "
+                "known, and keep the others inspectable",
             ),
             (
                 LAYER_MODE_PREVIEW,
@@ -1511,7 +1512,8 @@ class MGS4_OT_import_mdn(Operator, ImportHelper):
             (
                 LAYER_MODE_CONSERVATIVE,
                 "Conservative",
-                "Use diffuse for Base Color and keep layer textures inspectable",
+                "Mix layers over the diffuse texture where the game's formula is "
+                "known, and keep the others inspectable",
             ),
             (
                 LAYER_MODE_PREVIEW,

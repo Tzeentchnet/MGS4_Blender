@@ -99,7 +99,7 @@ U/V offset, and two currently unused words.
 | Bits | Current interpretation |
 | --- | --- |
 | `0-7` | Material/shader variant used to infer texture slot roles |
-| `16` | Use `UV1` instead of `UV0` |
+| `16` | Use `UV1` instead of `UV0`; on [environment surfaces](#environment-surface-slots), write full opacity instead |
 | `17` | Disable specular response |
 | `20` | Environment texture is present |
 
@@ -159,6 +159,47 @@ Specular is omitted when bit 17 is set or for variants `0x05`, `0xA5`,
 | `0xF0` | `specular_gradient`, `layer`, `layer_normal`, `incidence`, `unknown` |
 | `0xF1` | `specular_gradient`, `incidence`, `unknown` |
 | `0xF5` | `incidence`, `layer`, `detail_normal`, `detail_normal` |
+
+### Environment surface slots
+
+Materials with flag `0x00100000` and one of the variants below use slot roles
+read from the game's shaders instead of the tables above. Slots 0 and 1 are
+always `diffuse` and `normal`. Flag `0x00020000` selects shaders without
+specular and environment map. The variant is `flags & 0xFFF`.
+
+| Variant | Slots from 2 | Slots from 2 with `0x00020000` | Layer blend |
+| --- | --- | --- | --- |
+| `0x000`, `0x001`, `0x007` | `specular`, `environment` | None | None |
+| `0x002` | `specular`, `detail_normal`, `environment` | `detail_normal` | None |
+| `0x003` | `specular`, `layer`, `environment` | `layer` | Mix |
+| `0x004` | `specular`, `layer`, `environment` | `layer` | Add |
+| `0x005` | `specular`, `layer`, `environment` | `layer` | Multiply |
+| `0x006` | `specular`, `light_map`, `environment` | `light_map` | None |
+| `0x00A`, `0x101` | `specular`, `layer`, `environment`, `detail_normal` | `layer`, `detail_normal` | Mix |
+| `0x00C`, `0x103` | `specular`, `layer`, `environment`, `detail_normal` | `layer`, `detail_normal` | Multiply |
+| `0x00D` | `layer`, `layer_multiply`, `environment`, `specular` | `layer`, `layer_multiply` | Mix, then Multiply |
+| `0x100` | `specular`, `layer`, `environment` | `light_map`, `layer` | Mix |
+
+The game's vertex shaders give each slot its own UV set, so slot 2 samples
+`UV2`. The exceptions are environment maps, which are sampled by reflection,
+slot 5 of variant `0x00D`, which uses `UV0`, and detail normals outside
+variant `0x002`, which tile over `UV1`. Where a mesh lacks a UV set that its
+material samples, the importer adds a copy of `UV0`.
+
+The weight of a layer is `layer alpha * vertex alpha`:
+
+```text
+Mix:      color = mix(diffuse, layer, weight)
+Add:      color = diffuse + layer * weight
+Multiply: color = diffuse * mix(1, layer, weight)
+```
+
+The `layer_multiply` slot is multiplied in afterwards, weighted by its own
+alpha alone. About 13,300 materials in the PC release have layers. The game
+also dims specular by one minus the layer weight, and `light_map` textures add
+baked light. The importer reproduces neither.
+
+### Padding
 
 The role list is padded with `unknown` or truncated to the material's declared
 texture count. Unknown and advanced roles remain visible as labeled nodes
@@ -230,8 +271,8 @@ non-metallic.
 - Every resolved texture receives an Image Texture, UV Map, and Mapping node.
 - MDN scale and offset values drive the Mapping node. Every model in the PC
   release stores the identity transform, so other values are untested.
-- `cloud`, `diffuse`, `layer`, `environment`, `horizon`, `opacity`, and
-  `secondary_color` roles use sRGB Images. Normal, specular, incidence,
+- `cloud`, `diffuse`, `layer`, `layer_multiply`, `light_map`, `environment`,
+  `horizon`, `opacity`, and `secondary_color` roles use sRGB Images. Normal, specular, incidence,
   gradient, mask, and unknown roles use Non-Color Images.
 - Resolved Images use the Channel Packed alpha mode. Alpha often holds packed
   data instead of opacity, and with Blender's default Straight mode an
@@ -241,9 +282,10 @@ non-metallic.
   `COLOR`/`DATA` interpretation. If one game texture hash is used in both
   classes, the importer deliberately creates separate Image datablocks so
   their Image-level color-space settings cannot overwrite one another.
-- Diffuse color connects to Base Color in Conservative mode. First Layer
-  Preview substitutes the first inferred `layer` texture without guessing a
-  mask or blend operation.
+- Diffuse color connects to Base Color in Conservative mode. Environment
+  surfaces mix their layers over it first, as
+  [described above](#environment-surface-slots). First Layer Preview
+  substitutes the first `layer` texture instead.
 - Two-texture variant `0x00` materials with bits 17 and 20 set use the diffuse
   image alpha as opacity when its source format carries a full alpha channel
   (`RGBA32`, `DXT3`, or `DXT5`). This covers bullet marks, grates, and similar
@@ -299,9 +341,8 @@ non-metallic.
   the skylights on `0090CD19` and the control panel `00230750`. A table in the
   game's executable selects a shader by material flags. The `0x0010xxxx` and
   `0x0012xxxx` shaders write `diffuse alpha * vertex alpha` as opacity, while
-  the `0x0011xxxx` and `0x0013xxxx` shaders always write one. In the layered
-  shaders that use it, vertex alpha mixes the layer over the diffuse color by
-  `layer alpha * vertex alpha`. The importer does not reproduce that mix.
+  the `0x0011xxxx` and `0x0013xxxx` shaders always write one. There, vertex alpha
+  only weights the [layers](#environment-surface-slots).
 - Decals can be very faint. The sand on `0083FC48` averages 12% opacity. A few
   surfaces, such as `MGS4_MAT_00D04B41` on `00DA7E0C`, have zero vertex alpha
   everywhere and are invisible.
@@ -383,9 +424,10 @@ non-metallic.
   connecting to Specular IOR Level.
 - A packed normal reconstructs red from image alpha, preserves green, forces
   blue to one, and passes through a Normal Map node at strength `0.5`.
-- Only the primary `normal` role is connected automatically. Detail, layer,
-  incidence, environment, gradient, and unknown nodes remain available for
-  inspection or manual node work.
+- Only the primary `normal` role is connected automatically. Detail,
+  incidence, environment, light-map, gradient, and unknown nodes, and layers
+  outside environment surfaces, remain available for inspection or manual node
+  work.
 - An outer frame identifies the complete material flags and shader variant.
   Nested slot frames identify role, slot, hash, and missing state.
 
@@ -547,6 +589,7 @@ unsigned value is required.
 | Material | `mgs4_name_hash` | Material name hash |
 | Material | `mgs4_texture_count` | Declared active texture count |
 | Material | `mgs4_layer_mode` | Conservative or first-layer presentation |
+| Material | `mgs4_layer_blend` | `MIX`, `ADD`, `MULTIPLY`, or `NONE` for the first layer |
 | Material | `mgs4_vertex_color_available` | All users have meaningful vertex RGB |
 | Material | `mgs4_vertex_alpha_available` | All users have meaningful vertex alpha |
 | Material | `mgs4_inferred_detail_decal` | Decal or glass that vertex alpha fades out |
@@ -598,9 +641,10 @@ not recovered HLSL and not a byte-for-byte recreation of the game renderer.
 
 - Unsupported texture formats raise an explicit error.
 - Texture-role mappings are incomplete for unknown material variants.
-- Layer blending, detail composition, environment sampling, incidence, and
-  gradient composition are not reconstructed automatically. First Layer
-  Preview is a direct Base Color substitution, not inferred blending.
+- Layers are blended only on environment surfaces. Detail composition,
+  environment sampling, light maps, incidence, and gradient composition are
+  not reconstructed automatically. First Layer Preview is a direct Base Color
+  substitution, not blending.
 - Cubemap or other runtime sampling behavior is not inferred from the image
   payload alone.
 - Materials and converted textures are imported, not exported back to MDN or

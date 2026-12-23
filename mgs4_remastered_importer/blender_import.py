@@ -73,6 +73,53 @@ _STATELESS_CUTOUT_SIGNATURES = frozenset(
 _ENVIRONMENT_SURFACE_SHADERS = frozenset(
     {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0A, 0x0C}
 )
+# Texture slots of the environment shaders after diffuse and normal, keyed by
+# flags & 0xFFF. The second entry is for materials with flag 0x00020000, whose
+# shaders have no specular and no environment map.
+_ENVIRONMENT_TEXTURE_ROLES = {
+    0x000: (("specular", "environment"), ()),
+    0x001: (("specular", "environment"), ()),
+    0x002: (("specular", "detail_normal", "environment"), ("detail_normal",)),
+    0x003: (("specular", "layer", "environment"), ("layer",)),
+    0x004: (("specular", "layer", "environment"), ("layer",)),
+    0x005: (("specular", "layer", "environment"), ("layer",)),
+    0x006: (("specular", "light_map", "environment"), ("light_map",)),
+    0x007: (("specular", "environment"), ()),
+    0x00A: (
+        ("specular", "layer", "environment", "detail_normal"),
+        ("layer", "detail_normal"),
+    ),
+    0x00C: (
+        ("specular", "layer", "environment", "detail_normal"),
+        ("layer", "detail_normal"),
+    ),
+    0x00D: (
+        ("layer", "layer_multiply", "environment", "specular"),
+        ("layer", "layer_multiply"),
+    ),
+    0x100: (("specular", "layer", "environment"), ("light_map", "layer")),
+    0x101: (
+        ("specular", "layer", "environment", "detail_normal"),
+        ("layer", "detail_normal"),
+    ),
+    0x103: (
+        ("specular", "layer", "environment", "detail_normal"),
+        ("layer", "detail_normal"),
+    ),
+}
+# How those shaders put the layer over the diffuse color. The weight is layer
+# alpha times vertex alpha, and Blender's Mix modes use the same formulas.
+_ENVIRONMENT_LAYER_BLENDS = {
+    0x003: "MIX",
+    0x004: "ADD",
+    0x005: "MULTIPLY",
+    0x00A: "MIX",
+    0x00C: "MULTIPLY",
+    0x00D: "MIX",
+    0x100: "MIX",
+    0x101: "MIX",
+    0x103: "MULTIPLY",
+}
 _TREE_MASK_MIN_AXIS_RATIO = 0.4
 _TREE_MASK_MIN_TRIANGLES = 512
 _VARIANT_50_VEGETATION_MIN_AXIS_RATIO = 0.1
@@ -114,6 +161,7 @@ class _MaterialTextureOutputs:
     horizon_color: bpy.types.NodeSocket | None = None
     cloud_nodes: list[bpy.types.Node] = field(default_factory=list)
     cloud_mask: bpy.types.NodeSocket | None = None
+    layer_nodes: list[bpy.types.Node] = field(default_factory=list)
     opacity: bpy.types.NodeSocket | None = None
     diffuse_alpha: bool = False
     diffuse_alpha_mode: str | None = None
@@ -230,6 +278,39 @@ def _set_masked(material: bpy.types.Material) -> None:
             material.alpha_threshold = 0.5
 
 
+def _environment_texture_roles(
+    material: MdnMaterial,
+) -> tuple[str, ...] | None:
+    """Return the slot roles of a known environment shader."""
+    roles = _ENVIRONMENT_TEXTURE_ROLES.get(material.flags & 0xFFF)
+    if roles is None or material.flags & 0xFFFC0000 != 0x00100000:
+        return None
+    no_specular = bool(material.flags & 0x00020000)
+    return ("diffuse", "normal", *roles[no_specular])
+
+
+def _texture_uv_indices(
+    material: MdnMaterial,
+    roles: tuple[str, ...],
+) -> tuple[int, ...]:
+    """Return the UV set that each texture slot samples.
+
+    The game's environment shaders give each slot its own UV set. They sample
+    environment maps by reflection and tile most detail normals over UV1.
+    """
+    if _environment_texture_roles(material) is None:
+        use_uv_1 = bool((material.flags >> 16) & 1)
+        return tuple(int(use_uv_1 or role == "horizon") for role in roles)
+    return tuple(
+        1
+        if role == "detail_normal" and material.flags & 0xFFF != 0x002
+        else slot
+        if slot < 4 and role != "environment"
+        else 0
+        for slot, role in enumerate(roles)
+    )
+
+
 def _texture_roles(material: MdnMaterial) -> tuple[str, ...]:
     if _uses_variant_50_color_presentation(material):
         return (
@@ -242,6 +323,10 @@ def _texture_roles(material: MdnMaterial) -> tuple[str, ...]:
         return ("diffuse", "horizon")
     if _uses_cloud_dome_presentation(material):
         return ("diffuse", "cloud", "cloud", "cloud_mask")
+    environment_roles = _environment_texture_roles(material)
+    if environment_roles is not None:
+        padding = ("unknown",) * material.texture_count
+        return (*environment_roles, *padding)[: material.texture_count]
     shader = material.flags & 0xFF
     no_specular = bool((material.flags >> 17) & 1)
     has_environment = bool((material.flags >> 20) & 1)
@@ -481,6 +566,8 @@ _COLOR_TEXTURE_ROLES = frozenset(
         "environment",
         "horizon",
         "layer",
+        "layer_multiply",
+        "light_map",
         "opacity",
         "secondary_color",
     }
@@ -625,7 +712,7 @@ def _new_texture_nodes(
         node for node in nodes if node.bl_idname == "ShaderNodeBsdfPrincipled"
     )
     roles = _texture_roles(source_material)
-    use_uv_1 = bool((source_material.flags >> 16) & 1)
+    uv_indices = _texture_uv_indices(source_material, roles)
     outputs = _MaterialTextureOutputs()
     layer_preview_selected = False
     texture_frame = nodes.new("NodeFrame")
@@ -688,7 +775,7 @@ def _new_texture_nodes(
         image_node["mgs4_missing_texture"] = missing
 
         uv_node = nodes.new("ShaderNodeUVMap")
-        uv_node.uv_map = "UV1" if use_uv_1 or role == "horizon" else "UV0"
+        uv_node.uv_map = f"UV{uv_indices[slot]}"
         uv_node.parent = slot_frame
         uv_node.location = (0.0, 0.0)
         mapping = nodes.new("ShaderNodeMapping")
@@ -762,6 +849,9 @@ def _new_texture_nodes(
             outputs.base_color = image_node.outputs["Color"]
             image_node["mgs4_layer_preview_source"] = True
             layer_preview_selected = True
+        elif role in {"layer", "layer_multiply"}:
+            if not missing:
+                outputs.layer_nodes.append(image_node)
         elif role == "opacity":
             if outputs.opacity is None:
                 outputs.opacity = image_node.outputs["Color"]
@@ -924,6 +1014,38 @@ def _material_cutout_candidates(model: MdnModel) -> tuple[bool, ...]:
         )
         for material, users in zip(model.materials, mesh_flags)
     )
+
+
+def _complete_environment_uv_layers(model: MdnModel) -> MdnModel:
+    """Repeat UV0 where a mesh lacks a UV set that its material samples."""
+    needed = [
+        1 + max(_texture_uv_indices(material, _texture_roles(material)))
+        if _environment_texture_roles(material) is not None
+        and material.texture_count
+        else 0
+        for material in model.materials
+    ]
+    meshes = []
+    for geometry in model.meshes:
+        count = max(
+            (
+                needed[material_index]
+                for material_index in set(geometry.triangle_materials)
+                if 0 <= material_index < len(needed)
+            ),
+            default=0,
+        )
+        missing = count - len(geometry.uv_layers)
+        if geometry.uv_layers and missing > 0:
+            geometry = replace(
+                geometry,
+                uv_layers=(
+                    *geometry.uv_layers,
+                    *(geometry.uv_layers[:1] * missing),
+                ),
+            )
+        meshes.append(geometry)
+    return replace(model, meshes=tuple(meshes))
 
 
 def _uses_object_alpha(material: MdnMaterial) -> bool:
@@ -1338,6 +1460,49 @@ def _connect_cloud_dome(
     return tint.outputs["Color"]
 
 
+def _connect_environment_layers(
+    material: bpy.types.Material,
+    parent,
+    base_color: bpy.types.NodeSocket,
+    layer_nodes: list[bpy.types.Node],
+    blend_type: str,
+    vertex_node: bpy.types.Node,
+) -> bpy.types.NodeSocket:
+    """Put the layers over the diffuse color, as the game's shaders do."""
+    nodes = material.node_tree.nodes
+    links = material.node_tree.links
+    color = base_color
+    for index, layer in enumerate(layer_nodes):
+        # Only the first layer is weighted by vertex alpha.
+        multiply_layer = layer["mgs4_role"] == "layer_multiply"
+        weight = layer.outputs["Alpha"]
+        if not multiply_layer:
+            factor = nodes.new("ShaderNodeMath")
+            factor.name = "MGS4_Layer_Weight"
+            factor.label = "Layer Alpha x Vertex Alpha"
+            factor.operation = "MULTIPLY"
+            factor.use_clamp = True
+            factor.parent = parent
+            factor.location = (0.0, 180.0)
+            links.new(weight, factor.inputs[0])
+            links.new(vertex_node.outputs["Alpha"], factor.inputs[1])
+            weight = factor.outputs["Value"]
+
+        blend = nodes.new("ShaderNodeMixRGB")
+        blend.name = (
+            "MGS4_Layer_Multiply" if multiply_layer else "MGS4_Layer_Blend"
+        )
+        blend.blend_type = "MULTIPLY" if multiply_layer else blend_type
+        blend.label = f"Layer over Diffuse ({blend.blend_type.title()})"
+        blend.parent = parent
+        blend.location = (220.0 + index * 220.0, 180.0)
+        links.new(weight, blend.inputs[0])
+        links.new(color, blend.inputs[1])
+        links.new(layer.outputs["Color"], blend.inputs[2])
+        color = blend.outputs["Color"]
+    return color
+
+
 def _connect_material_presentation(
     material: bpy.types.Material,
     principled,
@@ -1351,6 +1516,7 @@ def _connect_material_presentation(
     cloud_dome_parameters: (
         tuple[tuple[float, float, float, float], ...] | None
     ),
+    layer_blend: str | None,
 ) -> None:
     nodes = material.node_tree.nodes
     links = material.node_tree.links
@@ -1385,11 +1551,18 @@ def _connect_material_presentation(
         and not use_horizon_blend
         and cloud_dome_parameters is None
     )
+    use_layers = (
+        layer_blend is not None
+        and options.layer_mode == LAYER_MODE_CONSERVATIVE
+        and texture_outputs.base_color is not None
+        and bool(texture_outputs.layer_nodes)
+    )
     vertex_node = None
     presentation_frame = None
 
     if (
         use_vertex_color
+        or use_layers
         or use_vertex_alpha
         or use_horizon_blend
         or use_cloud_dome
@@ -1438,13 +1611,23 @@ def _connect_material_presentation(
         links.new(base_color_output, tint.inputs[1])
         base_color_output = tint.outputs["Color"]
 
-    if use_vertex_color or use_vertex_alpha or use_horizon_blend:
+    if use_vertex_color or use_vertex_alpha or use_horizon_blend or use_layers:
         vertex_node = nodes.new("ShaderNodeVertexColor")
         vertex_node.name = "MGS4_Vertex_Color"
         vertex_node.label = "MGS4 Vertex Color"
         vertex_node.layer_name = "Color"
         vertex_node.parent = presentation_frame
         vertex_node.location = (0.0, 0.0)
+
+    if use_layers and vertex_node is not None:
+        base_color_output = _connect_environment_layers(
+            material,
+            presentation_frame,
+            base_color_output,
+            texture_outputs.layer_nodes,
+            layer_blend,
+            vertex_node,
+        )
 
     if use_horizon_blend and vertex_node is not None:
         blend = nodes.new("ShaderNodeMixRGB")
@@ -1517,6 +1700,7 @@ def _connect_material_presentation(
     material["mgs4_sky_horizon_blend"] = use_horizon_blend
     material["mgs4_sky_brightness"] = use_sky_brightness
     material["mgs4_cloud_dome_blend"] = use_cloud_dome
+    material["mgs4_layer_blend"] = layer_blend if use_layers else "NONE"
     material["mgs4_diffuse_alpha_enabled"] = texture_outputs.diffuse_alpha
     material["mgs4_diffuse_alpha_mode"] = (
         texture_outputs.diffuse_alpha_mode or "NONE"
@@ -1711,6 +1895,11 @@ def _build_materials(
             (
                 source.parameters
                 if _uses_cloud_dome_presentation(source)
+                else None
+            ),
+            (
+                _ENVIRONMENT_LAYER_BLENDS.get(source.flags & 0xFFF)
+                if _environment_texture_roles(source) is not None
                 else None
             ),
         )
@@ -1962,6 +2151,7 @@ def import_mdn_model(
 ) -> ModelImportResult:
     material_options = material_options or MaterialImportOptions()
     model, object_alpha_modes = _split_object_alpha_materials(model)
+    model = _complete_environment_uv_layers(model)
     warnings: list[str] = []
     root = bpy.data.collections.new(name)
     (parent_collection or context.collection).children.link(root)

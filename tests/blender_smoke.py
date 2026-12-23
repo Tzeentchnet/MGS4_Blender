@@ -77,9 +77,9 @@ shader_005 = MdnMaterial(
 assert _texture_roles(shader_005) == (
     "diffuse",
     "normal",
+    "specular",
     "layer",
     "environment",
-    "unknown",
 )
 transform = game_transform_matrix(
     (1000.0, 2000.0, 3000.0),
@@ -2162,6 +2162,65 @@ with tempfile.TemporaryDirectory() as temporary:
             )
             assert principled.inputs["Alpha"].is_linked == blended
 
+    # Environment shaders add, multiply, or mix layers over the diffuse color.
+    # Entries hold the blend and the UV set of each layer.
+    for path_suffix, name_hash, expected_layers in (
+        ("/000f8359.mdn", 0x0055A669, (("ADD", "UV3"),)),
+        ("/00b7da0f.mdn", 0x008A9251, (("MULTIPLY", "UV3"),)),
+        (
+            "/00f52c77.mdn",
+            0x0060B68B,
+            (("MIX", "UV2"), ("MULTIPLY", "UV3")),
+        ),
+    ):
+        layer_asset = next(
+            asset
+            for asset in cutout_catalog.assets
+            if asset.virtual_path.endswith(path_suffix)
+        )
+        layered_source = parse_mdn(cutout_catalog.read(layer_asset))
+        layered_import = import_mdn_model(
+            bpy.context,
+            layered_source,
+            name=f"MGS4_LAYERS_{layer_asset.virtual_path[-12:-4]}",
+            resolver=resolver,
+        )
+        assert not layered_import.warnings
+        layered_objects = [
+            (mesh_object, material)
+            for mesh_object in layered_import.objects
+            if mesh_object.type == "MESH"
+            for material in mesh_object.data.materials
+            if material["mgs4_name_hash"] & 0xFFFFFFFF == name_hash
+        ]
+        assert layered_objects
+        for mesh_object, material in layered_objects:
+            uv_names = {layer.name for layer in mesh_object.data.uv_layers}
+            assert all(
+                node.uv_map in uv_names
+                for node in material.node_tree.nodes
+                if node.bl_idname == "ShaderNodeUVMap"
+            )
+        layered_material = layered_objects[0][1]
+        assert layered_material["mgs4_layer_blend"] == expected_layers[0][0]
+        layer_nodes = [
+            layered_material.node_tree.nodes[node_name]
+            for node_name in ("MGS4_Layer_Blend", "MGS4_Layer_Multiply")
+            if node_name in layered_material.node_tree.nodes
+        ]
+        assert len(layer_nodes) == len(expected_layers)
+        for node, (blend_type, uv_map) in zip(layer_nodes, expected_layers):
+            assert node.blend_type == blend_type
+            mapping = (
+                node.inputs[2]
+                .links[0]
+                .from_node.inputs["Vector"]
+                .links[0]
+                .from_node
+            )
+            uv_node = mapping.inputs["Vector"].links[0].from_node
+            assert uv_node.uv_map == uv_map
+
     cloud_catalog = GameCatalog(data_root)
     cloud_model = parse_mdn(
         cloud_catalog.read(
@@ -2468,9 +2527,27 @@ with tempfile.TemporaryDirectory() as temporary:
         "Base Color"
     ].links[0].from_node
     assert conservative_multiply.name == "MGS4_Vertex_Color_Multiply"
-    assert conservative_multiply.inputs[1].links[0].from_node[
-        "mgs4_role"
-    ] == "diffuse"
+    layer_blend = conservative_multiply.inputs[1].links[0].from_node
+    assert layer_blend.name == "MGS4_Layer_Blend"
+    assert layer_blend.blend_type == "MIX"
+    assert conservative_material["mgs4_layer_blend"] == "MIX"
+    layer_weight = layer_blend.inputs[0].links[0].from_node
+    assert layer_weight.inputs[0].links[0].from_node["mgs4_role"] == "layer"
+    assert layer_weight.inputs[0].links[0].from_socket.name == "Alpha"
+    assert (
+        layer_weight.inputs[1].links[0].from_node.name == "MGS4_Vertex_Color"
+    )
+    assert layer_weight.inputs[1].links[0].from_socket.name == "Alpha"
+    # Every slot of an environment shader samples its own UV set.
+    for socket, role, uv_map in (
+        (layer_blend.inputs[1], "diffuse", "UV0"),
+        (layer_blend.inputs[2], "layer", "UV2"),
+    ):
+        image_node = socket.links[0].from_node
+        assert image_node["mgs4_role"] == role
+        mapping = image_node.inputs["Vector"].links[0].from_node
+        uv_node = mapping.inputs["Vector"].links[0].from_node
+        assert uv_node.uv_map == uv_map
     assert conservative_material["mgs4_vertex_color_enabled"]
     assert not conservative_material["mgs4_vertex_alpha_enabled"]
     assert not conservative_principled.inputs["Alpha"].is_linked
@@ -2515,6 +2592,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert preview_source["mgs4_role"] == "layer"
     assert preview_source["mgs4_layer_preview_source"]
     assert preview_material["mgs4_layer_mode"] == LAYER_MODE_PREVIEW
+    assert preview_material["mgs4_layer_blend"] == "NONE"
     assert preview_material["mgs4_vertex_color_enabled"]
     assert preview_material["mgs4_vertex_alpha_enabled"]
     assert preview_principled.inputs["Alpha"].is_linked

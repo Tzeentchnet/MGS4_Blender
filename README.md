@@ -177,12 +177,12 @@ unchanged.
 
 Model, Stage Area, and Mission imports expose three presentation controls:
 
-- **Layer Presentation > Conservative** keeps the diffuse texture connected
-  to Base Color and leaves layer textures visible for inspection. This is the
-  default.
-- **Layer Presentation > First Layer Preview** connects the first inferred
-  layer texture to Base Color. It is a preview, not a reconstruction of the
-  game's unknown layer-mask and blend semantics.
+- **Layer Presentation > Conservative** connects the diffuse texture to Base
+  Color. On stage surfaces such as terrain and walls, it first blends in the
+  second texture by vertex alpha, with the game's own formula. Layers of other
+  materials stay visible for inspection. This is the default.
+- **Layer Presentation > First Layer Preview** connects the first layer
+  texture to Base Color by itself.
 - Exact four-texture variant-`0x50` materials with the verified
   `(3, 0, 0, 1)` control parameter present slot 2 as Base Color and retain
   slot 0 as an unconnected secondary-color node. This covers the handprint
