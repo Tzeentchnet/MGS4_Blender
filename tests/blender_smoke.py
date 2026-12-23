@@ -2701,6 +2701,15 @@ with tempfile.TemporaryDirectory() as temporary:
         )
     assert removed_faces > 0
 
+# Straight alpha would darken opaque materials with packed alpha, such as eyes.
+resolved_images = [
+    image
+    for image in bpy.data.images
+    if image.get("mgs4_region") and not image.get("mgs4_missing_texture")
+]
+assert resolved_images
+assert all(image.alpha_mode == "CHANNEL_PACKED" for image in resolved_images)
+
 print(
     "MGS4_BLENDER_SMOKE_OK",
     len(imported.objects),

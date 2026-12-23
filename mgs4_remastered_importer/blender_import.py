@@ -506,6 +506,9 @@ def _load_texture_image(
     if image is None:
         image = bpy.data.images.load(str(image_path), check_existing=False)
         image.name = image_name
+    # Alpha often holds packed data. Straight alpha would make Blender multiply
+    # it into the color of materials that leave the Alpha output unconnected.
+    image.alpha_mode = "CHANNEL_PACKED"
     _configure_image_color_space(image, role)
     image["mgs4_texture_hash"] = uint32_to_int32(texture_hash)
     image["mgs4_region"] = source.region
@@ -611,7 +614,6 @@ def _new_texture_nodes(
     )
     roles = _texture_roles(source_material)
     use_uv_1 = bool((source_material.flags >> 16) & 1)
-    cloud_dome = _uses_cloud_dome_presentation(source_material)
     outputs = _MaterialTextureOutputs()
     layer_preview_selected = False
     texture_frame = nodes.new("NodeFrame")
@@ -651,10 +653,6 @@ def _new_texture_nodes(
                 continue
             image = _missing_texture_image(texture.name_hash, role)
             missing = True
-        if _uses_sky_dome_presentation(source_material) or cloud_dome:
-            # Sky alpha is not opacity. Straight alpha would make Blender
-            # multiply it into the color and darken the sky.
-            image.alpha_mode = "CHANNEL_PACKED"
 
         slot_frame = _new_texture_slot_frame(
             nodes,

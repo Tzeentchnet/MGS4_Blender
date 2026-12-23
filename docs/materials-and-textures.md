@@ -233,6 +233,10 @@ non-metallic.
 - `cloud`, `diffuse`, `layer`, `environment`, `horizon`, `opacity`, and
   `secondary_color` roles use sRGB Images. Normal, specular, incidence,
   gradient, mask, and unknown roles use Non-Color Images.
+- Resolved Images use the Channel Packed alpha mode. Alpha often holds packed
+  data instead of opacity, and with Blender's default Straight mode an
+  unconnected Alpha output is multiplied into the color. That made opaque
+  materials too dark, most visibly the eyes of character models.
 - Blender Images are keyed by region, texture hash, dimensions, and
   `COLOR`/`DATA` interpretation. If one game texture hash is used in both
   classes, the importer deliberately creates separate Image datablocks so
@@ -379,9 +383,7 @@ drives opacity, even with **Vertex Color Alpha** enabled.
 
 The game's sky shader confirms this blend. It also shows that alpha in both
 textures is a brightness exponent: color is multiplied by
-`2 ^ (alpha * 7.285127)`, up to 156 times at the sun in `0046DD6F`. The images
-are set to Channel Packed so that Blender does not multiply alpha into the
-color, which would turn the sky black.
+`2 ^ (alpha * 7.285127)`, up to 156 times at the sun in `0046DD6F`.
 
 Base Color keeps the plain texture color, and the brightness beyond it is
 connected to Emission Color. Base Color values above one would make light gain
