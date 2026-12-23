@@ -149,7 +149,7 @@ Specular is omitted when bit 17 is set or for variants `0x05`, `0xA5`,
 | `0x51` | `specular_gradient` |
 | `0x52` | `specular_gradient`, `environment` |
 | `0x60` | `specular_gradient`, `environment` |
-| `0x61` | `specular_gradient`, `incidence` |
+| `0x61` | `specular_gradient`, `environment` |
 | `0xA0` | `unknown`, `unknown`, `unknown` |
 | `0xA2` | `environment` |
 | `0xA3` | `layer` |
@@ -175,9 +175,11 @@ signature materials in `00B267E5`.
 Two-texture `0x00100060` materials are sky domes with slots `diffuse` and
 `horizon`; see [Sky domes](#sky-domes).
 
-Slot 4 of variant `0x60` is an environment map. Texture index flag value `0x3`
-marks environment images: no `diffuse` texture carries it, while all 135
-five-texture `0x60` materials carry it in slot 4.
+Slot 4 of variants `0x60` and `0x61` is an environment map. Texture index flag
+value `0x3` marks environment images: no `diffuse` texture carries it, while
+all 135 five-texture `0x60` materials and all 245 five-texture `0x61`
+materials carry it in slot 4. The other six `0x61` materials, with flags
+`0x00100061`, have only four textures.
 
 The three-texture `0x00100050` material on `00E1A168` (`shot_shell_cm`) uses
 the ordinary `diffuse`, `normal`, `specular` order instead. Its diffuse

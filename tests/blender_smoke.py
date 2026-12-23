@@ -1389,6 +1389,7 @@ with tempfile.TemporaryDirectory() as temporary:
     )
     object_alpha_hashes = {0x0086EA0D, 0x0075B02A, 0x00FA2167}
     motorcycle_modes = {}
+    variant_61_count = 0
     for mesh_object in motorcycle_import.objects:
         if mesh_object.type != "MESH":
             continue
@@ -1410,6 +1411,22 @@ with tempfile.TemporaryDirectory() as temporary:
                 for node in slot.material.node_tree.nodes
                 if node.bl_idname == "ShaderNodeBsdfPrincipled"
             )
+            if (
+                slot.material["mgs4_flags"] & 0xFF == 0x61
+                and slot.material["mgs4_texture_count"] == 5
+            ):
+                environment_node = next(
+                    node
+                    for node in slot.material.node_tree.nodes
+                    if node.bl_idname == "ShaderNodeTexImage"
+                    and node.parent["mgs4_slot"] == 4
+                )
+                assert environment_node["mgs4_role"] == "environment"
+                assert (
+                    environment_node.image.colorspace_settings.name == "sRGB"
+                )
+                assert not environment_node.outputs["Color"].is_linked
+                variant_61_count += 1
             if material_hash not in object_alpha_hashes:
                 continue
             assert slot.material["mgs4_object_alpha_mode"] == expected_mode
@@ -1427,6 +1444,7 @@ with tempfile.TemporaryDirectory() as temporary:
     }
     assert len(motorcycle_modes[0x0086EA0D]) == 3
     assert len(motorcycle_modes[0x0075B02A]) == 1
+    assert variant_61_count > 0
     humvee_model = parse_mdn(
         VpakArchive(
             data_root / "common" / "stage" / "stage_data_compressed.2.pak"

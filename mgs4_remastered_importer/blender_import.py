@@ -263,7 +263,7 @@ def _texture_roles(material: MdnMaterial) -> tuple[str, ...]:
         0x51: ("specular_gradient",),
         0x52: ("specular_gradient", "environment"),
         0x60: ("specular_gradient", "environment"),
-        0x61: ("specular_gradient", "incidence"),
+        0x61: ("specular_gradient", "environment"),
         0xA0: ("unknown", "unknown", "unknown"),
         0xA2: ("environment",),
         0xA3: ("layer",),
