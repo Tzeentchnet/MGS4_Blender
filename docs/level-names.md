@@ -26,7 +26,8 @@ retail area string use a concise descriptive name.
 Different shipped interfaces sometimes use a broader scenario name than the
 retail loading-screen location. Those scenario strings are retained as search
 aliases. For example, `Middle East Infiltration` finds the retail-facing
-`Ground Zero` and `Red Zone NW Sector` records.
+`Ground Zero` and `Red Zone NW Sector` records. The full list is under
+[Search aliases](#search-aliases).
 
 ## Mission groups
 
@@ -150,3 +151,21 @@ invented area names.
 The three known codes marked as unavailable do not currently become Stage
 Area catalog records because the catalog deliberately requires at least one
 common-region MDN.
+
+## Search aliases
+
+| Catalog key | Aliases |
+| --- | --- |
+| `stage00/s00a10l` | Ending Cemetery |
+| `stage00/s10a10l` | Nomad Mission Briefing |
+| `stage00/s10a20l` | Nomad: South America Briefing |
+| `stage00/s10a30l` | Nomad: Eastern Europe Briefing |
+| `stage00/s10a40l` | Nomad: Shadow Moses Briefing |
+| `stage01/s00a00l` | Prologue Cemetery |
+| `stage01/s01a00l` | Middle East Infiltration |
+| `stage01/s01a05l` | Middle East Infiltration, Red Zone Outskirts |
+| `stage01/s01a20l` | Militia Safehouse |
+| `stage01/s01a40l` | Advent Palace |
+| `stage01/s01a60l` | Liquid's Encampment |
+| `stage03/s03a25l` | Midtown: North Sector |
+| `stage04/s04a65l` | REX Escape |

@@ -63,8 +63,8 @@ overlapping match copies, and strict source/output bounds checks.
 | Data | Typical archive |
 | --- | --- |
 | Models, motions, stage resources | `common/stage/stage_data_compressed.*.pak` and `ww/stage/stage_data_compressed.*.pak` |
-| Texture descriptors | `common|ww/textures/PC_TXN_UP/txn_up.*.pak` |
-| Texture payloads | `common|ww/textures/PC_TXN_UP/paks/TextureData.pak` |
+| Texture descriptors | `txn_up.1.pak` and `txn_up.2.pak` in `common/textures/PC_TXN_UP` and `ww/textures/PC_TXN_UP` |
+| Texture payloads | `paks/TextureData.pak` in the same two folders |
 
 The catalog indexes TOCs lazily and fetches an entry only when its content is
 needed.
@@ -81,7 +81,7 @@ Solideye:
 2. A null-terminated entry name.
 3. Alignment to four bytes.
 4. A big-endian `u32` payload size.
-5. Payload data aligned to 16 bytes.
+5. Payload data aligned to 16 bytes, followed by one extra byte.
 
 Names use UTF-8 with a Latin-1 fallback and are normalized to forward
 slashes. The current catalog does not use DAR as a primary source for its

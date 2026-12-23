@@ -43,8 +43,8 @@ With Use GCX/GEOM Layout enabled:
 2. Parse the area's own GEOM files, any GEOM its `data.cnf` shares from another
    folder, and those of its streamed sections. Then merge the stage model sets
    and placements.
-3. Resolve referenced model hashes, preferring the current stage and then the
-   current chapter.
+3. Resolve referenced model hashes, preferring the current stage, then the
+   current chapter, then loose `common/mesh` files.
 4. Import static stage model sources.
 5. Import one source collection for each placed model hash.
 6. Create collection instances for every resolved placement.
@@ -63,9 +63,9 @@ GCX uses little-endian container metadata and a tagged script bytecode.
 - Defined scripts and the main script are decoded independently.
 - Nested commands retain parent indices. Unnamed commands are kept so that
   those indices stay valid.
-- Parameters retain their letter, name hash, and literal/strcode/argument
-  values. Entries that cannot be evaluated, such as runtime variables, strings,
-  and array lookups, are kept as a single `unresolved` value.
+- Parameters retain their letter, name hash, and literal, strcode, local, or
+  argument values. Entries that cannot be evaluated, such as runtime variables,
+  strings, and array lookups, are kept as a single `unresolved` value.
 - Script and definition counts are bounded and every block must advance and
   end at its declared boundary.
 
@@ -155,8 +155,8 @@ The hidden source collection receives `mgs4_instance_source`.
 
 ## `data.cnf` dependencies
 
-The ASCII `data.cnf` manifest is parsed for unique non-comment lines ending in
-`.mdn`. Resolution supports:
+The ASCII `data.cnf` manifest is parsed for unique lines ending in `.mdn`.
+Directives, which start with a period, are skipped. Resolution supports:
 
 - Absolute `common/...` virtual paths.
 - `cache/...` paths relative to the stage.
@@ -201,10 +201,10 @@ A candidate must:
 - Have a second-largest span of at least 75,000 game units.
 - Not already be selected as explicit or auxiliary geometry.
 
-Exterior sources receive the `EXTERIOR_LOD` stage role and
-`mgs4_exterior_stage_model`. The collection is disabled for both viewport and
-render by default. Exterior classification bypasses the normal stage bone
-limit.
+The resulting collection receives `mgs4_exterior_environment`. Each source
+receives the `EXTERIOR_LOD` stage role and `mgs4_exterior_stage_model`. The
+collection is disabled for both viewport and render by default. Exterior
+classification bypasses the normal stage bone limit.
 
 ## Settings
 
@@ -212,6 +212,9 @@ limit.
 | --- | ---: | --- |
 | Scale | `0.001` | Converts source positions to Blender units |
 | Materials and Textures | On | Builds MDN materials and resolves images |
+| Layer Presentation | Conservative | Blends known layers, or previews the first layer texture |
+| Vertex Color RGB | On | Multiplies Base Color by vertex color where it is meaningful |
+| Vertex Color Alpha | Off | Uses vertex alpha as opacity |
 | Stage Bone Limit | `32` | Skips non-exterior MDNs with more bones |
 | Stage Model Limit | `0` | Maximum imported model sources; zero is unlimited |
 | Use GCX/GEOM Layout | On | Uses explicit stage model sets and placements |
@@ -244,9 +247,13 @@ The stage collection records:
 - Only known GCX placement commands and parameter forms are recognized.
 - Objects made of a main model and separate parts (command `0x9EF3C9`) get only
   the main model, because where the parts attach is not known.
-- Two kinds of command are recognized but not placed: sky models without a
-  position (`0xCE2D24`) and three uses of `0x9ADA66` in `s02a78l` that have no
-  known reference.
+- Sky models without a position (`0xCE2D24`) are recognized but not placed.
+- Values that a script passes to a subroutine are not followed. Commands that
+  appear to take their model or position from such arguments are not placed:
+  `0x07E1F9` in `s01a10l` and `s01a30l`, `0x07A516` in `s03a40l`, `s04a68l`,
+  and `s04a70l`, and `0x9ADA66` in `s01a10l` and `s04a40l`.
+- Three uses of `0x9ADA66` in `s02a78l` have no known reference and are not
+  placed.
 - GEOM data outside the named-effect chunk is not represented in Blender.
 - Auxiliary and exterior selection is heuristic by design.
 - Stage import assembles existing assets; it does not reproduce runtime

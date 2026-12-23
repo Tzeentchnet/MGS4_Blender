@@ -73,7 +73,9 @@ The importer reads the 64-byte MTCM header, including:
 - Low- and high-precision quaternion widths.
 - Joint-index, root, movement, turn, and fix offsets.
 
-Joint indices reference the MTAR-level bone table.
+Joint indices reference the MTAR-level bone table. Clips whose `flags >> 4`
+equals `7` store two rotation offsets per joint. Only the first set is read.
+Of the 39,934 clips in the PC release, 736 have this layout.
 
 ### Translation keys
 
@@ -157,14 +159,16 @@ chosen during automatic Model import. Parsing stops at the limit, and the
 import message reports how many clips were left out. Of the 237 stage
 MTARs in the PC release, 49 hold more than 100 clips.
 
-Tracks whose bone hashes are absent from the armature are skipped and
-reported. The remaining tracks still produce a valid Action.
+Tracks whose bone hashes are absent from the armature are skipped. The
+remaining tracks still produce a valid Action. Installed-game imports report
+the number of missing bones; loose MTAR imports do not.
 
 ## Current limits
 
 - MTEX event data is indexed but not converted to markers or events.
 - Motion-point, movement, turn, and fix tracks are not converted.
 - Only root-joint translations and joint rotations are currently decoded.
+- The second set of rotation offsets in some clips is ignored.
 - `base_tick` is preserved as metadata but does not offset Blender frames.
 - Human-readable clip and bone names are not available unless a separate hash
   dictionary is supplied.

@@ -98,13 +98,15 @@ U/V offset, and two currently unused words.
 
 | Bits | Current interpretation |
 | --- | --- |
-| `0-7` | Material/shader variant used to infer texture slot roles |
+| `0-7` | Material/shader variant used to choose texture slot roles |
+| `8-11` | Extend the variant on [environment surfaces](#environment-surface-slots) |
 | `16` | Use `UV1` instead of `UV0`; on [environment surfaces](#environment-surface-slots), write full opacity instead |
-| `17` | Disable specular response |
+| `17` | Disable specular response; on environment surfaces, also the environment map |
 | `20` | Environment texture is present |
 
-The low-byte mapping is a texture-role heuristic based on known MGS4 material
-variants. It is not a static link to one compiled game shader.
+Environment surfaces use slot roles read from the game's shaders. For all
+other materials, the roles below are inferred from known MGS4 material
+variants, not taken from one compiled game shader.
 
 ### Base role sequence
 
@@ -116,9 +118,8 @@ Most variants begin with:
 4. Variant-specific roles
 5. `environment` when bit 20 is set and the variant permits it
 
-Variant `0xA6` begins with `opacity` instead of `diffuse`. Variant `0x00` with
-both no-specular and environment flags and two declared textures resolves to
-`diffuse, normal`.
+Variant `0xA6` ignores this sequence and always uses `opacity`, `normal`, and
+`environment`.
 
 Normal is omitted for variants `0x30`, `0x31`, `0xA3`, `0xA5`, `0xA8`,
 `0xE0`, and `0xE1`.
@@ -163,9 +164,10 @@ Specular is omitted when bit 17 is set or for variants `0x05`, `0xA5`,
 ### Environment surface slots
 
 Materials with flag `0x00100000` and one of the variants below use slot roles
-read from the game's shaders instead of the tables above. Slots 0 and 1 are
-always `diffuse` and `normal`. Flag `0x00020000` selects shaders without
-specular and environment map. The variant is `flags & 0xFFF`.
+read from the game's shaders instead of the tables above. Here the variant is
+`flags & 0xFFF`, and of the bits above it only `0x00010000` and `0x00020000`
+may be set as well. Slots 0 and 1 are always `diffuse` and `normal`. Flag
+`0x00020000` selects shaders without specular and environment map.
 
 | Variant | Slots from 2 | Slots from 2 with `0x00020000` | Layer blend |
 | --- | --- | --- | --- |
@@ -237,17 +239,19 @@ Exact four-texture `0x00000050` materials whose first parameter is
 `(3, 0, 0, 1)` use the observed slot order `secondary_color`, `normal`,
 `diffuse`, `specular_gradient`. Slot 2 supplies Base Color while slot 0
 remains available as an unconnected sRGB node. Across the model corpus this
-signature occurs 15 times, covering five distinct texture sets; all five put
-the complete presentation color in slot 2. This includes the handprint and
-signature materials in `00B267E5`.
+signature occurs 15 times, covering six distinct texture sets. The order suits
+the handprint and signature materials in `00B267E5`, where slot 0 is a much
+darker version of slot 2. It does not suit the claymore mine on `00E86E8A` and
+five other models: there slot 2 is the darker texture, so the mine looks too
+dark.
 
 Two-texture `0x00100060` materials are sky domes with slots `diffuse` and
 `horizon`; see [Sky domes](#sky-domes).
 
-Slot 4 of variants `0x60` and `0x61` is an environment map. Texture index flag
-value `0x3` marks environment images: no `diffuse` texture carries it, while
-all 135 five-texture `0x60` materials and all 245 five-texture `0x61`
-materials carry it in slot 4. The other six `0x61` materials, with flags
+Slot 4 of variants `0x60` and `0x61` is an environment map. TXN image records
+mark environment images with mip flags `0x3`: no `diffuse` texture carries that
+value, while all 135 five-texture `0x60` materials and all 245 five-texture
+`0x61` materials carry it in slot 4. The other six `0x61` materials, with flags
 `0x00100061` and four textures, are cloud domes with slots `diffuse`, `cloud`,
 `cloud`, and `cloud_mask`; see [Cloud domes](#cloud-domes).
 
@@ -278,8 +282,9 @@ All 135 five-texture `0x00000060` materials store `(N, 0, 0, 1)` or
 data and uses the same neutral fallback.
 
 Principled Alpha remains `1.0` unless an `opacity` texture role, a recognized
-diffuse-alpha material, or enabled vertex alpha supplies an opacity link. The
-fourth legacy diffuse component is not a reliable opacity value.
+diffuse-alpha material, a variant-`0xA5` parameter, or vertex alpha supplies an
+opacity link. The fourth legacy diffuse component is not a reliable opacity
+value.
 
 ### Specular and roughness
 
@@ -300,8 +305,8 @@ non-metallic.
 - MDN scale and offset values drive the Mapping node. Every model in the PC
   release stores the identity transform, so other values are untested.
 - `cloud`, `diffuse`, `layer`, `layer_multiply`, `environment`, `horizon`,
-  `opacity`, and `secondary_color` roles use sRGB Images. Normal, specular, incidence,
-  gradient, light-map, mask, and unknown roles use Non-Color Images.
+  `opacity`, and `secondary_color` roles use sRGB Images. Normal, specular,
+  incidence, gradient, light-map, mask, and unknown roles use Non-Color Images.
 - Resolved Images use the Channel Packed alpha mode. Alpha often holds packed
   data instead of opacity, and with Blender's default Straight mode an
   unconnected Alpha output is multiplied into the color. That made opaque
@@ -314,33 +319,26 @@ non-metallic.
   surfaces mix their layers over it first, as
   [described above](#environment-surface-slots). First Layer Preview
   substitutes the first `layer` texture instead.
-- Two-texture variant `0x00` materials with bits 17 and 20 set use the diffuse
-  image alpha as opacity when its source format carries a full alpha channel
-  (`RGBA32`, `DXT3`, or `DXT5`). This covers bullet marks, grates, and similar
-  transparent surfaces without treating their DXT1 counterparts as
-  transparent. Materials used exclusively by mesh render-family `0x10`
-  additionally require render-state bit `0x00001000` on at least one user
-  mesh. Matching materials use dithered masks with transparency overlap
-  enabled for grass and similar cards. Without that mesh state, the material
-  is never blended and follows the environment cutout rule below. Other render
-  families retain blended rendering with transparency overlap disabled.
+- Two-texture materials with flags `0x00120000` use the diffuse image alpha as
+  opacity when its source format carries a full alpha channel (`RGBA32`,
+  `DXT3`, or `DXT5`). This covers bullet marks, grates, and similar transparent
+  surfaces without treating their DXT1 counterparts as transparent. Materials
+  used exclusively by mesh render-family `0x10` additionally require
+  render-state bit `0x00001000` on at least one user mesh. Matching materials
+  use dithered masks with transparency overlap enabled for grass and similar
+  cards. Without that mesh state, the material is never blended and follows the
+  environment cutout rule below. Materials that no family-`0x10` mesh uses are
+  blended, with transparency overlap disabled.
 - Single-texture materials with exact flags `0x00100010` use alpha-capable
   diffuse sources as blended opacity by default. This signature covers grime,
   drip, and smear decals such as `MGS4_MAT_001E4C5B`; DXT1 variants remain
-  opaque. The importer separately recognizes dense spatial tree geometry
-  within render-family `0x00`: a state-qualified material region with at least
-  512 triangles and a smallest-to-largest axis-span ratio of at least 40% uses
-  dithered opacity instead. Across all 536 occurrences of this material
-  signature, that rule selects only the six `s04a_tree_a[0-2]_loda[_t1]`
-  variants. It restores the authored branch masks in diffuse atlases
-  `00DDEC65` and `008D4334` while preserving blended decal behavior.
-- Four-texture materials with exact flags `0x00110000`, used exclusively by
-  mesh render-family `0x10`, use graded diffuse alpha as blended opacity when
-  the diffuse source supports alpha. This covers reflective vehicle glass
-  such as materials `004E2EE5` and `0048747B` in `00C3A92A`; their flat-gray
-  RGB is a base tint while alpha defines the window coverage. DXT1 variants
-  remain opaque. Environment texture nodes remain visible but conservatively
-  unconnected until their reflection mapping is understood.
+  opaque. The importer separately recognizes dense spatial tree geometry within
+  render-family `0x00`: a state-qualified material region with at least 512
+  triangles and a smallest-to-largest axis-span ratio of at least 40% uses
+  dithered opacity instead. Across all 393 materials with this signature, that
+  rule selects only the six `s04a_tree_a[0-2]_loda[_t1]` variants. It restores
+  the authored branch masks in diffuse atlases `00DDEC65` and `008D4334` while
+  preserving blended decal behavior.
 - Two-texture materials with exact flags `0x000000A5` use a shader-specific
   constant presentation when parameter 2 W lies strictly between zero and
   one. Parameter 2 W becomes blended opacity and parameter 3 W becomes
@@ -356,11 +354,14 @@ non-metallic.
   parameter meaning is inferred from its values across all uses. The
   environment node
   remains available but unconnected until its reflection mapping is known.
-- Environment surfaces on meshes with render-state bit `0x00000010` are
-  blended by diffuse alpha. This covers window and lantern glass, cracks,
-  signs, plaster patches, snow, and grime. Other meshes that share the material
-  receive their own copy of it, which is never blended on render-family
-  `0x10`. The rule for environment surfaces below lists their flags.
+- Environment surfaces on meshes with render-state bit `0x00000010` are blended
+  by diffuse alpha. This covers window and lantern glass, cracks, signs,
+  plaster patches, snow, and grime. It also covers vehicle glass such as
+  materials `004E2EE5` and `0048747B` in `00C3A92A`, whose flat-gray RGB is a
+  base tint while alpha defines the window coverage. DXT1 sources add no
+  opacity. Other meshes that share the material receive their own copy of it,
+  which is never blended on render-family `0x10`. The rule for environment
+  surfaces below lists their flags.
 - Vertex alpha below one also fades blended environment surfaces, most often
   toward the edges of decals. It is connected even when the general **Vertex
   Color Alpha** option is off. An alpha-capable diffuse texture is multiplied
@@ -369,8 +370,8 @@ non-metallic.
   the skylights on `0090CD19` and the control panel `00230750`. A table in the
   game's executable selects a shader by material flags. The `0x0010xxxx` and
   `0x0012xxxx` shaders write `diffuse alpha * vertex alpha` as opacity, while
-  the `0x0011xxxx` and `0x0013xxxx` shaders always write one. There, vertex alpha
-  only weights the [layers](#environment-surface-slots).
+  the `0x0011xxxx` and `0x0013xxxx` shaders always write one. There, vertex
+  alpha only weights the [layers](#environment-surface-slots).
 - Decals can be very faint. The sand on `0083FC48` averages 12% opacity. A few
   surfaces, such as `MGS4_MAT_00D04B41` on `00DA7E0C`, have zero vertex alpha
   everywhere and are invisible.
@@ -388,12 +389,12 @@ non-metallic.
   diffuse sources use dithered masks with transparency overlap enabled.
 - Environment surfaces use a dithered mask when the diffuse alpha runs the full
   range from transparent to opaque and at least one user mesh lacks
-  render-state bit `0x00000010`. They have flag `0x00100000`, optional bits
-  `0x00010000` and `0x00020000`, and variant `0x00` to `0x07`, `0x0A`, or
-  `0x0C`. This covers the railings of `00F56C0C`, the lattices of gas tank
-  `00BE909E`, ladders, gates, chain-link fences, and shop signs. Many textures
-  are atlases, so a material can be masked although its faces sample only
-  opaque texels, as for `MGS4_MAT_00F9864C` on `s01a33a_Mesh_045`.
+  render-state bit `0x00000010`. Here the test is `flags & 0xFFF00000` equal to
+  `0x00100000` and a low byte of `0x00` to `0x07`, `0x0A`, or `0x0C`. This
+  covers the railings of `00F56C0C`, the lattices of gas tank `00BE909E`,
+  ladders, gates, chain-link fences, and shop signs. Many textures are atlases,
+  so a material can be masked although its faces sample only opaque texels, as
+  for `MGS4_MAT_00F9864C` on `s01a33a_Mesh_045`.
 - The lowest alpha may be 0.01, or 0.05 on environment surfaces without flag
   `0x00010000`, whose shaders read alpha as opacity. The higher limit covers
   the frayed parasol cloth of `00F7877E`. The highest alpha must be at least
@@ -403,9 +404,9 @@ non-metallic.
   `0x00001000` nor `0x00000010`. Variant `0x01` materials with three or four
   textures and three-texture `0x00100050` materials then use the same
   full-range test. This covers the branches of trees `00873CB3` and
-  `00E5B2EE`, the wall pipes of `0085FF3C`, petals, nets, and barbed wire. Alpha that never reaches both ends, such as
-  the gray alpha of texture `000991A3` on `0093E7B3`, is packed data and leaves
-  the material opaque.
+  `00E5B2EE`, the wall pipes of `0085FF3C`, petals, nets, and barbed wire.
+- Alpha that never reaches both ends, such as the gray alpha of texture
+  `000991A3` on `0093E7B3`, is packed data and leaves the material opaque.
 - Three-texture variant `0xA3` materials used exclusively by render-family
   `0x05` use alpha-capable diffuse sources as dithered hair or fur masks. The
   variant itself is the discriminator because verified hair can omit mesh
@@ -445,13 +446,13 @@ non-metallic.
   makes dark coats, such as the clear badge plate on `00126129_Mesh_009`, look
   milky.
 - Single-texture variants `0xE0` and `0xE1` use alpha-capable diffuse sources
-  as blended effect opacity. A corpus scan found 1,025 material entries using
-  these variants, with 266 unique textures: all 207 DXT5 sources contain
-  nontrivial alpha, while the 59 DXT1 sources remain opaque. Variant `0xE1`
-  also multiplies texture RGB by material parameter 0 RGB. Repeated reuse of
-  identical masks with red, orange, green, and neutral parameters confirms
-  this tint role. This restores the lights, glass, markings, and graded
-  overlays on models such as `cwr_hel_def` (`00463172`).
+  as blended effect opacity. The corpus has 609 material entries using these
+  variants, with 266 unique textures: all 207 DXT5 sources contain nontrivial
+  alpha, while the 59 DXT1 sources remain opaque. Variant `0xE1` also
+  multiplies texture RGB by material parameter 0 RGB. Repeated reuse of
+  identical masks with red, orange, green, and neutral parameters confirms this
+  tint role. This restores the lights, glass, markings, and graded overlays on
+  models such as `cwr_hel_def` (`00463172`).
 - Opacity color connects to Alpha and enables blended rendering.
 - Specular color is multiplied by the converted specular level before
   connecting to Specular IOR Level. The layers of
@@ -522,18 +523,20 @@ declared slots could not be resolved.
 ### Vertex colors
 
 When **Vertex Color RGB** is enabled, the `Color` corner attribute multiplies
-the selected diffuse or layer-preview source before Base Color. The importer
-only enables this connection when every mesh using that material has a valid
-color layer with meaningful RGB values. Legacy character meshes that store
-uniform zero in RGB but use alpha for separate data keep their diffuse texture
+the color that would otherwise reach Base Color, including blended layers and
+tints. Cloud domes are the exception, as described above. The importer only
+enables this connection when every mesh using that material has a valid color
+layer with meaningful RGB values. Legacy character meshes that store uniform
+zero in RGB but use alpha for separate data keep their diffuse texture
 connected directly instead of being multiplied to black.
 
-**Vertex Color Alpha** is independent and disabled by default. When enabled,
-it drives Alpha, multiplying an existing opacity texture when present, and
-enables blended rendering. Inferred render-family `0x15` detail decals are the
-exception: their verified boundary-fade alpha is connected automatically.
-RGB and alpha availability are evaluated independently, so disabling or
-rejecting RGB does not discard valid alpha.
+**Vertex Color Alpha** is independent and disabled by default. When enabled, it
+drives Alpha, multiplying an existing opacity texture when present, and enables
+blended rendering. The option does not affect sky and cloud domes. The fading
+decals and glass described under [Texture nodes](#texture-nodes) do not need
+it: their vertex alpha is always connected. RGB and alpha availability are
+evaluated independently, so disabling or rejecting RGB does not discard valid
+alpha.
 
 ## Texture lookup
 
@@ -652,34 +655,49 @@ unsigned value is required.
 | Material | `mgs4_variant_e1_tint_color` | RGB tint read from variant-`0xE1` parameter 0 |
 | Material | `mgs4_missing_texture_count` | Number of unresolved texture slots |
 | Image | `mgs4_texture_hash` | Source texture hash |
+| Image | `mgs4_region` | `common` or `ww`; absent on missing-texture checkers |
 | Image | `mgs4_interpretation` | `COLOR` or `DATA` |
 | Image | `mgs4_alpha_range` | Cached lowest and highest alpha, for the cutout test |
 | Image | `mgs4_missing_texture` | Generated missing-texture checker |
 | Image Texture node | `mgs4_texture_hash` | Referenced texture hash |
 | Image Texture node | `mgs4_texture_flags` | MDN texture flags |
-| Image Texture node | `mgs4_role` | Inferred slot role |
+| Image Texture node | `mgs4_role` | Slot role |
 | Image Texture node | `mgs4_interpretation` | `COLOR` or `DATA` |
 | Image Texture node | `mgs4_missing_texture` | Texture could not be resolved |
+| Image Texture node | `mgs4_layer_preview_source` | First Layer Preview connects this node to Base Color |
+| Slot frame | `mgs4_slot` | Texture slot number |
+| Slot frame | `mgs4_role`, `mgs4_texture_hash`, `mgs4_missing_texture` | Same as on the Image Texture node |
+| Tint or opacity node | `mgs4_role` | `material_tint` or `opacity` |
+| Tint or opacity node | `mgs4_parameter` | Source parameter, such as `parameter_2_rgb` |
 
 ## Game shader relationship
 
 The PC game contains stage-oriented Shader Model 5 VFP bundles, but the
-current importer does not parse or execute those programs. The sky and cloud
-dome formulas were checked against their disassembly during development. MDN material flags
-alone do not select one unique vertex/pixel program: the game also considers
-render pass, mesh layout, skinning, lighting, and runtime state.
+importer does not parse or execute those programs. These parts were read from
+their disassembly during development:
 
-The imported node graph is therefore a conservative Blender approximation,
-not recovered HLSL and not a byte-for-byte recreation of the game renderer.
+- Slot roles, UV sets, and layer formulas of
+  [environment surfaces](#environment-surface-slots).
+- Which environment surfaces write opacity.
+- Light-map brightness.
+- Sky and cloud dome formulas.
+
+Everything else is inferred from material data and texture content. A table in
+the game's executable assigns shaders by material flags, but the final program
+also depends on render pass, mesh layout, skinning, lighting, and runtime
+state. The imported node graph is therefore a Blender approximation, not a
+recreation of the game renderer.
 
 ## Current limits
 
 - Unsupported texture formats raise an explicit error.
 - Texture-role mappings are incomplete for unknown material variants.
-- Layers are blended only on environment surfaces. Detail composition,
-  environment sampling, incidence, and gradient composition are
-  not reconstructed automatically. First Layer Preview is a direct Base Color
-  substitution, not blending.
+- Environment surfaces with flag `0x00010000` are still blended on meshes with
+  render-state bit `0x00000010`, although their shaders write full opacity. The
+  vehicle glass of `00C3A92A` is one example.
+- Layers are blended only on environment surfaces. Detail normals, environment
+  maps, incidence, and gradients are not reconstructed automatically. First
+  Layer Preview is a direct Base Color substitution, not blending.
 - Cubemap or other runtime sampling behavior is not inferred from the image
   payload alone.
 - Materials and converted textures are imported, not exported back to MDN or

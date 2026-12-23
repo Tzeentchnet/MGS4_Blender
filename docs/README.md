@@ -53,4 +53,7 @@ container used by the catalog and texture resolver, plus the read-only legacy
 - Catalog and grouping: [`catalog.py`](../mgs4_remastered_importer/catalog.py)
 - Blender conversion: [`blender_import.py`](../mgs4_remastered_importer/blender_import.py)
 - Operators and import settings: [`addon.py`](../mgs4_remastered_importer/addon.py)
+- Model and animation names: [`asset_names.py`](../mgs4_remastered_importer/asset_names.py)
+- Level names: [`level_names.py`](../mgs4_remastered_importer/level_names.py)
+- Inferred LOD chains: [`inferred_lods.py`](../mgs4_remastered_importer/inferred_lods.py)
 - Binary format parsers: [`formats/`](../mgs4_remastered_importer/formats)

@@ -91,7 +91,7 @@ its storage type in the high nibble.
 | Normal | Custom split normal |
 | Color | Corner color attribute named `Color` |
 | Bone index | Four indices, remapped through the skin palette when present |
-| Texture 3DS / Texture 00-05 | Up to six UV layers |
+| Texture 3DS / Texture 00-05 | Up to six UV layers, named `UV0` to `UV5` |
 | Tangent | Point-domain vector attribute named `MGS4_Tangent` |
 
 ### Supported component encodings
@@ -109,6 +109,10 @@ renormalized to unit length.
 If a model supplies any values for an optional attribute, missing values are
 completed with safe defaults. A missing position is a format error.
 
+Where an [environment surface](./materials-and-textures.md#environment-surface-slots)
+samples a UV set that its mesh lacks, the importer adds a copy of `UV0` under
+that name.
+
 ## Faces and materials
 
 Face indices are 16-bit values stored in the shared face buffer.
@@ -123,7 +127,9 @@ Face indices are 16-bit values stored in the shared face buffer.
 - Every emitted triangle retains its face-section material index.
 
 The Blender mesh receives only the materials actually referenced by that
-mesh. Source material indices are remapped to its local material slots.
+mesh. Source material indices are remapped to its local material slots. A
+source material that is opaque, masked, and blended on different meshes becomes
+one Blender material per mode.
 
 Blender's mesh validation removes duplicate triangles, which 179 of the 4,068
 distinct PC-release models contain. Material indices are assigned before
@@ -163,10 +169,11 @@ loose MDN imports do not automatically add Actions.
 
 ## Inferred LOD chains
 
-The extension bundles model chains established from matching rig, group,
-material, texture, bounds, stage-co-occurrence, and geometry-reduction
-evidence. Only the structurally validated chains are used by the UI; tentative
-structural-only candidates are not hidden or imported automatically.
+The extension bundles 105 model chains, covering 307 models, established from
+matching rig, group, material, texture, bounds, stage-co-occurrence, and
+geometry-reduction evidence. Only the structurally validated chains are used by
+the UI; tentative structural-only candidates are not hidden or imported
+automatically.
 
 The add-on preference **Hide Inferred LOD** defaults to enabled. It removes all
 known lower members from the Models asset list. Disabling the preference
@@ -222,7 +229,6 @@ The model creates one root collection named from the MDN filename.
   These groups store inactive scripted alternatives such as livery, equipment,
   and damage-state meshes. In `cwr_hel_def` (`00463172`), groups 8 and 10
   contain coincident alternate UV presentations while group 9 is the default.
-
 - Some alternatives have no hidden flag and import stacked. For example,
   `stry_apc_def` (`001D698B`) stores three hull digits per position in groups
   1 through 6; hide the group collections that are not wanted.
@@ -243,6 +249,10 @@ unsigned value is required.
 | --- | --- | --- |
 | Model collection | `mgs4_filename_hash` | MDN filename hash |
 | Model collection | `mgs4_scale` | Import scale |
+| Model collection | `mgs4_layer_mode` | **Layer Presentation** used for the import |
+| Model collection | `mgs4_use_vertex_color` | **Vertex Color RGB** was enabled |
+| Model collection | `mgs4_use_vertex_alpha` | **Vertex Color Alpha** was enabled |
+| Model collection | `mgs4_highlight_missing_textures` | **Highlight Missing Textures** was enabled |
 | Installed model collection | `mgs4_virtual_path` | Source archive path |
 | Loose model collection | `mgs4_source_file` | Source filesystem path |
 | Inferred LOD collection | `mgs4_inferred_lod` | Collection belongs to an imported inferred chain |

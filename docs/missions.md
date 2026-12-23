@@ -32,8 +32,9 @@ become:
 common/stage/stage05/s20
 ```
 
-Grouping remains within one chapter. Stage Areas are sorted by virtual path,
-so imports are deterministic.
+The internal groups `mg_extra` and `r_sna01` do not match this pattern and
+belong to no Mission. Grouping remains within one chapter. Stage Areas are
+sorted by virtual path, so imports are deterministic.
 
 ## Blender hierarchy
 
@@ -57,7 +58,7 @@ resolution, auxiliary inference, and exterior classification.
 The current stage settings are applied independently to every area:
 
 - Scale.
-- Materials and textures.
+- Materials and textures, layer presentation, and the two vertex color options.
 - Bone limit.
 - Model limit.
 - GCX/GEOM layout toggle.
