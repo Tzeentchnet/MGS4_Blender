@@ -6,21 +6,37 @@ not run the game executable, Solideye, or any other bundled executable.
 
 ## Showcase
 
-### Textured character and animation
+### Character animation
 
-![Textured mem_def_a soldier imported and posed in Blender](docs/images/character-mem-def-a.png)
+![Solid Snake kneeling in an imported animation clip in Blender](docs/images/character-snake-animation.png)
 
-The `mem_def_a` character imported with its armature, resolved materials, and
-PC textures, then posed from the automatically matched MTAR animation.
+The `sna_nosys_dmo` Solid Snake model with its armature and PC textures,
+posed by clip 66 of the automatically matched `00715382.mtar` archive.
+His hair is a separate model, `sna_item_hair_nosys_dmo` (`009984DE`), imported
+and placed on the head bone by hand.
 
-### Textured stage area
+### Metal Gear
 
-![Textured S01A00L stage area assembled in Blender](docs/images/level-s01a00l.png)
+![Metal Gear REX in an imported animation clip in Blender](docs/images/metal-gear-rex.png)
 
-The dense S01A00L environment assembled from its GCX stage model set with
-resolved PC textures. Both screenshots were rendered in Blender 5.2 from data
-imported directly by the extension; only presentation lighting and cameras
-were added for the images.
+Metal Gear REX (`006C6970`, from stage `s04a60l`), posed by the first of the
+88 clips in its automatically matched `0001d518.mtar` archive.
+
+### Level
+
+![Street in the Red Zone stage area assembled in Blender](docs/images/level-s01a10l.png)
+
+A street in the Red Zone (`s01a10l`), assembled from 68 model sources and 122
+placed instances using the stage's GCX/GEOM layout.
+
+### Prop
+
+![Textured military truck imported into Blender](docs/images/prop-truck.png)
+
+A military truck (`00F096F2`) from Ground Zero (`s01a00l`).
+
+All four images were rendered in Blender 5.2 from assets imported directly by
+the extension. Only lighting, cameras, and the studio backdrop were added.
 
 ## Features
 
