@@ -1994,6 +1994,92 @@ with tempfile.TemporaryDirectory() as temporary:
                 uv_node = mapping.inputs["Vector"].links[0].from_node
                 assert uv_node.uv_map == uv_map
 
+    cloud_catalog = GameCatalog(data_root)
+    cloud_model = parse_mdn(
+        cloud_catalog.read(
+            next(
+                asset
+                for asset in cloud_catalog.assets
+                if asset.virtual_path.endswith("s04a30l/cache/0044fe47.mdn")
+            )
+        )
+    )
+    cloud_source = cloud_model.materials[0]
+    assert cloud_source.flags == 0x00100061
+    assert _texture_roles(cloud_source) == (
+        "diffuse",
+        "cloud",
+        "cloud",
+        "cloud_mask",
+    )
+    cloud_import = import_mdn_model(
+        bpy.context,
+        cloud_model,
+        name="MGS4_VARIANT_61_CLOUDS",
+        resolver=resolver,
+        material_options=MaterialImportOptions(
+            use_vertex_color=True,
+            use_vertex_alpha=True,
+        ),
+    )
+    assert not cloud_import.warnings
+    cloud_material = next(
+        mesh_object.material_slots[0].material
+        for mesh_object in cloud_import.objects
+        if mesh_object.type == "MESH"
+    )
+    assert cloud_material["mgs4_cloud_dome_blend"]
+    assert not cloud_material["mgs4_vertex_color_enabled"]
+    assert not cloud_material["mgs4_vertex_alpha_enabled"]
+    cloud_nodes = cloud_material.node_tree.nodes
+    cloud_principled = next(
+        node
+        for node in cloud_nodes
+        if node.bl_idname == "ShaderNodeBsdfPrincipled"
+    )
+    assert not cloud_principled.inputs["Alpha"].is_linked
+    assert not cloud_principled.inputs["Normal"].is_linked
+    assert not cloud_principled.inputs["Specular IOR Level"].is_linked
+    parameters = cloud_source.parameters
+    tint = cloud_principled.inputs["Base Color"].links[0].from_node
+    assert tint.name == "MGS4_Cloud_Dome_Tint"
+    assert all(
+        abs(actual - expected) < 1e-6
+        for actual, expected in zip(
+            tint.inputs[2].default_value,
+            parameters[0][:3],
+        )
+    )
+    second_blend = tint.inputs[1].links[0].from_node
+    first_blend = second_blend.inputs[1].links[0].from_node
+    assert second_blend.name == "MGS4_Cloud_Dome_Blend_2"
+    assert first_blend.name == "MGS4_Cloud_Dome_Blend_1"
+    sky_node = first_blend.inputs[1].links[0].from_node
+    assert abs(sky_node.inputs[1].default_value[0] - parameters[4][0]) < 1e-6
+    assert abs(sky_node.inputs[2].default_value[0] - parameters[5][0]) < 1e-6
+    for blend, channel, uv_map, scale, offset in (
+        (first_blend, "Red", "UV1", parameters[4][1], parameters[2][2:4]),
+        (second_blend, "Green", "UV2", parameters[4][2], parameters[3][:2]),
+    ):
+        coverage = blend.inputs[0].links[0].from_node
+        cloud_alpha, mask_channel = (
+            coverage.inputs[index].links[0] for index in range(2)
+        )
+        assert mask_channel.from_socket.name == channel
+        brightness = blend.inputs[2].links[0].from_node
+        assert abs(brightness.inputs[1].default_value[0] - scale) < 1e-6
+        cloud_node = brightness.inputs[0].links[0].from_node
+        assert cloud_alpha.from_node == cloud_node
+        assert cloud_alpha.from_socket.name == "Alpha"
+        assert cloud_node.image.alpha_mode == "CHANNEL_PACKED"
+        assert cloud_node.image.colorspace_settings.name == "sRGB"
+        mapping = cloud_node.inputs["Vector"].links[0].from_node
+        location = mapping.inputs["Location"].default_value
+        assert abs(location[0] - offset[0]) < 1e-6
+        assert abs(location[1] + offset[1]) < 1e-6
+        uv_node = mapping.inputs["Vector"].links[0].from_node
+        assert uv_node.uv_map == uv_map
+
     detail_geometry_source = vegetation_model.meshes[48]
     assert detail_geometry_source.info.flags >> 24 == 0x15
     assert set(detail_geometry_source.triangle_materials) == {346, 347}

@@ -179,7 +179,8 @@ Slot 4 of variants `0x60` and `0x61` is an environment map. Texture index flag
 value `0x3` marks environment images: no `diffuse` texture carries it, while
 all 135 five-texture `0x60` materials and all 245 five-texture `0x61`
 materials carry it in slot 4. The other six `0x61` materials, with flags
-`0x00100061`, have only four textures.
+`0x00100061` and four textures, are cloud domes with slots `diffuse`, `cloud`,
+`cloud`, and `cloud_mask`; see [Cloud domes](#cloud-domes).
 
 The three-texture `0x00100050` material on `00E1A168` (`shot_shell_cm`) uses
 the ordinary `diffuse`, `normal`, `specular` order instead. Its diffuse
@@ -229,9 +230,9 @@ non-metallic.
 - Every resolved texture receives an Image Texture, UV Map, and Mapping node.
 - MDN scale and offset values drive the Mapping node. Every model in the PC
   release stores the identity transform, so other values are untested.
-- `diffuse`, `layer`, `environment`, `horizon`, `opacity`, and
+- `cloud`, `diffuse`, `layer`, `environment`, `horizon`, `opacity`, and
   `secondary_color` roles use sRGB Images. Normal, specular, incidence,
-  gradient, and unknown roles use Non-Color Images.
+  gradient, mask, and unknown roles use Non-Color Images.
 - Blender Images are keyed by region, texture hash, dimensions, and
   `COLOR`/`DATA` interpretation. If one game texture hash is used in both
   classes, the importer deliberately creates separate Image datablocks so
@@ -365,9 +366,32 @@ Vertex alpha is highest near the horizon and zero at the zenith, so the
 importer uses it to mix from slot 0 to slot 1 before Base Color. It never
 drives opacity, even with **Vertex Color Alpha** enabled.
 
-Alpha in both textures is mostly near zero and its purpose is unknown. The
-images are set to Channel Packed so that Blender does not multiply this alpha
-into the color, which would turn the sky black.
+The game's sky shader confirms this blend. It also shows that alpha in both
+textures is a brightness exponent: color is multiplied by
+`2 ^ (alpha * 7.285127)`. The importer does not apply this brightness. The
+images are set to Channel Packed so that Blender does not multiply alpha into
+the color, which would turn the sky black.
+
+### Cloud domes
+
+Six four-texture `0x00100061` materials on five models draw a sky with two
+cloud layers: `0044FE47`, `00787051`, `007871D1`, and `003D04DA` from Act 4,
+and `0065FE3A` (`s10a20l`), a sea of clouds seen from above. The importer
+follows the matching pixel shader in the game's shader bundles:
+
+```text
+c     = sky * P4.x + P5.x
+c     = mix(c, cloud1 * P4.y, mask.r * cloud1.alpha)
+c     = mix(c, cloud2 * P4.z, mask.g * cloud2.alpha)
+color = c * P0.rgb
+```
+
+`P0` to `P5` are the material parameters. The sky (slot 0) and mask (slot 3)
+use `UV0`. Cloud slot 1 uses `UV1` offset by `P2.zw`, and cloud slot 2 uses
+`UV2` offset by `P3.xy`. The clouds are imported as a still image; whether the
+game animates these offsets is unknown. The shader reads no vertex colors, so
+neither vertex color option affects these materials. Fog and the small
+view-dependent cloud shift in one shader version are not reproduced.
 
 ### Missing textures
 
@@ -490,6 +514,7 @@ unsigned value is required.
 | Material | `mgs4_inferred_detail_decal` | Material matched the detail-decal usage signature |
 | Material | `mgs4_vertex_color_enabled` | Vertex RGB is connected |
 | Material | `mgs4_vertex_alpha_enabled` | Vertex alpha is connected |
+| Material | `mgs4_cloud_dome_blend` | Two cloud layers are mixed over the sky of a `0x00100061` cloud dome |
 | Material | `mgs4_sky_horizon_blend` | Vertex alpha mixes the two textures of a `0x00100060` sky dome |
 | Material | `mgs4_diffuse_alpha_enabled` | Recognized diffuse alpha is connected to opacity |
 | Material | `mgs4_diffuse_alpha_mode` | `BLENDED`, `MASKED`, or `NONE` |
@@ -520,7 +545,8 @@ unsigned value is required.
 ## Game shader relationship
 
 The PC game contains stage-oriented Shader Model 5 VFP bundles, but the
-current importer does not parse or execute those programs. MDN material flags
+current importer does not parse or execute those programs. The sky and cloud
+dome formulas were checked against their disassembly during development. MDN material flags
 alone do not select one unique vertex/pixel program: the game also considers
 render pass, mesh layout, skinning, lighting, and runtime state.
 

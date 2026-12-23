@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import math
 from pathlib import Path
 from typing import Iterable
@@ -96,6 +96,8 @@ class MotionImportResult:
 class _MaterialTextureOutputs:
     base_color: bpy.types.NodeSocket | None = None
     horizon_color: bpy.types.NodeSocket | None = None
+    cloud_nodes: list[bpy.types.Node] = field(default_factory=list)
+    cloud_mask: bpy.types.NodeSocket | None = None
     opacity: bpy.types.NodeSocket | None = None
     diffuse_alpha: bool = False
     diffuse_alpha_mode: str | None = None
@@ -219,6 +221,8 @@ def _texture_roles(material: MdnMaterial) -> tuple[str, ...]:
         )
     if _uses_sky_dome_presentation(material):
         return ("diffuse", "horizon")
+    if _uses_cloud_dome_presentation(material):
+        return ("diffuse", "cloud", "cloud", "cloud_mask")
     shader = material.flags & 0xFF
     no_specular = bool((material.flags >> 17) & 1)
     has_environment = bool((material.flags >> 20) & 1)
@@ -375,6 +379,19 @@ def _uses_sky_dome_presentation(material: MdnMaterial) -> bool:
     return material.flags == 0x00100060 and material.texture_count == 2
 
 
+def _uses_cloud_dome_presentation(material: MdnMaterial) -> bool:
+    return (
+        material.flags == 0x00100061
+        and material.texture_count == 4
+        and len(material.parameters) >= 6
+        and all(
+            math.isfinite(component)
+            for parameter in material.parameters[:6]
+            for component in parameter
+        )
+    )
+
+
 def _uses_control_parameter_0(material: MdnMaterial) -> bool:
     """Match materials whose first parameter is control data, not a color."""
     return _uses_variant_50_color_presentation(material) or (
@@ -440,6 +457,7 @@ def _diffuse_alpha_mode(
 
 _COLOR_TEXTURE_ROLES = frozenset(
     {
+        "cloud",
         "diffuse",
         "environment",
         "horizon",
@@ -569,6 +587,7 @@ def _new_texture_nodes(
     )
     roles = _texture_roles(source_material)
     use_uv_1 = bool((source_material.flags >> 16) & 1)
+    cloud_dome = _uses_cloud_dome_presentation(source_material)
     outputs = _MaterialTextureOutputs()
     layer_preview_selected = False
     texture_frame = nodes.new("NodeFrame")
@@ -608,9 +627,9 @@ def _new_texture_nodes(
                 continue
             image = _missing_texture_image(texture.name_hash, role)
             missing = True
-        if _uses_sky_dome_presentation(source_material):
-            # Sky alpha is near zero but is not opacity. Straight alpha would
-            # make Blender multiply it into the color and blacken the sky.
+        if _uses_sky_dome_presentation(source_material) or cloud_dome:
+            # Sky alpha is not opacity. Straight alpha would make Blender
+            # multiply it into the color and darken the sky.
             image.alpha_mode = "CHANNEL_PACKED"
 
         slot_frame = _new_texture_slot_frame(
@@ -645,6 +664,17 @@ def _new_texture_nodes(
         mapping.inputs["Scale"].default_value[1] = texture.scale_v
         mapping.inputs["Location"].default_value[0] = texture.offset_u
         mapping.inputs["Location"].default_value[1] = texture.offset_v
+        if role == "cloud":
+            # Slots 1 and 2 use UV1 and UV2, offset by parameters 2 ZW and
+            # 3 XY. V offsets change sign because imported V is flipped.
+            uv_node.uv_map = f"UV{slot}"
+            offset_u, offset_v = (
+                source_material.parameters[2][2:4]
+                if slot == 1
+                else source_material.parameters[3][0:2]
+            )
+            mapping.inputs["Location"].default_value[0] += offset_u
+            mapping.inputs["Location"].default_value[1] -= offset_v
         links.new(uv_node.outputs["UV"], mapping.inputs["Vector"])
         links.new(mapping.outputs["Vector"], image_node.inputs["Vector"])
 
@@ -673,6 +703,12 @@ def _new_texture_nodes(
         elif role == "horizon":
             if not missing:
                 outputs.horizon_color = image_node.outputs["Color"]
+        elif role == "cloud":
+            if not missing:
+                outputs.cloud_nodes.append(image_node)
+        elif role == "cloud_mask":
+            if not missing:
+                outputs.cloud_mask = image_node.outputs["Color"]
         elif (
             role == "layer"
             and options.layer_mode == LAYER_MODE_PREVIEW
@@ -1049,6 +1085,79 @@ def _material_inferred_detail_decals(
     )
 
 
+def _connect_cloud_dome(
+    material: bpy.types.Material,
+    parent,
+    texture_outputs: _MaterialTextureOutputs,
+    parameters: tuple[tuple[float, float, float, float], ...],
+) -> bpy.types.NodeSocket:
+    """Layer two cloud textures over a sky, as the game's sky shader does."""
+    nodes = material.node_tree.nodes
+    links = material.node_tree.links
+
+    base = nodes.new("ShaderNodeVectorMath")
+    base.name = "MGS4_Cloud_Dome_Sky"
+    base.label = "Sky x Parameter 4 X + Parameter 5 X"
+    base.operation = "MULTIPLY_ADD"
+    base.inputs[1].default_value = (parameters[4][0],) * 3
+    base.inputs[2].default_value = (parameters[5][0],) * 3
+    base.parent = parent
+    base.location = (0.0, 180.0)
+    links.new(texture_outputs.base_color, base.inputs[0])
+    color = base.outputs["Vector"]
+
+    mask = nodes.new("ShaderNodeSeparateColor")
+    mask.name = "MGS4_Cloud_Dome_Mask"
+    mask.label = "Cloud Layer Masks"
+    mask.parent = parent
+    mask.location = (0.0, -120.0)
+    links.new(texture_outputs.cloud_mask, mask.inputs["Color"])
+
+    for index, (cloud, channel) in enumerate(
+        zip(texture_outputs.cloud_nodes, ("Red", "Green")),
+        start=1,
+    ):
+        brightness = nodes.new("ShaderNodeVectorMath")
+        brightness.name = f"MGS4_Cloud_Dome_Brightness_{index}"
+        brightness.label = f"Cloud {index} x Parameter 4 {'XYZ'[index]}"
+        brightness.operation = "MULTIPLY"
+        brightness.inputs[1].default_value = (parameters[4][index],) * 3
+        brightness.parent = parent
+        brightness.location = (index * 440.0 - 220.0, 0.0)
+        links.new(cloud.outputs["Color"], brightness.inputs[0])
+
+        coverage = nodes.new("ShaderNodeMath")
+        coverage.name = f"MGS4_Cloud_Dome_Coverage_{index}"
+        coverage.label = f"Cloud {index} Alpha x Mask {channel}"
+        coverage.operation = "MULTIPLY"
+        coverage.parent = parent
+        coverage.location = (index * 440.0 - 220.0, -180.0)
+        links.new(cloud.outputs["Alpha"], coverage.inputs[0])
+        links.new(mask.outputs[channel], coverage.inputs[1])
+
+        blend = nodes.new("ShaderNodeMixRGB")
+        blend.name = f"MGS4_Cloud_Dome_Blend_{index}"
+        blend.label = f"Cloud {index} over Sky"
+        blend.blend_type = "MIX"
+        blend.parent = parent
+        blend.location = (index * 440.0, 180.0)
+        links.new(coverage.outputs["Value"], blend.inputs[0])
+        links.new(color, blend.inputs[1])
+        links.new(brightness.outputs["Vector"], blend.inputs[2])
+        color = blend.outputs["Color"]
+
+    tint = nodes.new("ShaderNodeMixRGB")
+    tint.name = "MGS4_Cloud_Dome_Tint"
+    tint.label = "Clouds x Parameter 0 RGB"
+    tint.blend_type = "MULTIPLY"
+    tint.inputs[0].default_value = 1.0
+    tint.inputs[2].default_value = (*parameters[0][:3], 1.0)
+    tint.parent = parent
+    tint.location = (1100.0, 180.0)
+    links.new(color, tint.inputs[1])
+    return tint.outputs["Color"]
+
+
 def _connect_material_presentation(
     material: bpy.types.Material,
     principled,
@@ -1059,10 +1168,24 @@ def _connect_material_presentation(
     inferred_detail_decal: bool,
     variant_e1_tint: tuple[float, float, float] | None,
     variant_a5_tint: tuple[float, float, float] | None,
+    cloud_dome_parameters: (
+        tuple[tuple[float, float, float, float], ...] | None
+    ),
 ) -> None:
     nodes = material.node_tree.nodes
     links = material.node_tree.links
-    use_vertex_color = options.use_vertex_color and vertex_support.rgb
+    use_cloud_dome = (
+        cloud_dome_parameters is not None
+        and texture_outputs.base_color is not None
+        and texture_outputs.cloud_mask is not None
+        and len(texture_outputs.cloud_nodes) == 2
+    )
+    # The game's cloud dome shader reads no vertex colors.
+    use_vertex_color = (
+        options.use_vertex_color
+        and vertex_support.rgb
+        and cloud_dome_parameters is None
+    )
     # Sky domes store the horizon blend weight in vertex alpha, not opacity.
     use_horizon_blend = (
         texture_outputs.base_color is not None
@@ -1073,6 +1196,7 @@ def _connect_material_presentation(
         (options.use_vertex_alpha or inferred_detail_decal)
         and vertex_support.alpha
         and not use_horizon_blend
+        and cloud_dome_parameters is None
     )
     vertex_node = None
     presentation_frame = None
@@ -1081,6 +1205,7 @@ def _connect_material_presentation(
         use_vertex_color
         or use_vertex_alpha
         or use_horizon_blend
+        or use_cloud_dome
         or variant_e1_tint is not None
         or variant_a5_tint is not None
     ):
@@ -1092,6 +1217,13 @@ def _connect_material_presentation(
         presentation_frame.color = (0.18, 0.34, 0.16)
 
     base_color_output = texture_outputs.base_color
+    if use_cloud_dome:
+        base_color_output = _connect_cloud_dome(
+            material,
+            presentation_frame,
+            texture_outputs,
+            cloud_dome_parameters,
+        )
     if variant_e1_tint is not None and base_color_output is not None:
         tint = nodes.new("ShaderNodeMixRGB")
         tint.name = "MGS4_Variant_E1_Tint"
@@ -1186,6 +1318,7 @@ def _connect_material_presentation(
     material["mgs4_vertex_color_enabled"] = use_vertex_color
     material["mgs4_vertex_alpha_enabled"] = use_vertex_alpha
     material["mgs4_sky_horizon_blend"] = use_horizon_blend
+    material["mgs4_cloud_dome_blend"] = use_cloud_dome
     material["mgs4_diffuse_alpha_enabled"] = texture_outputs.diffuse_alpha
     material["mgs4_diffuse_alpha_mode"] = (
         texture_outputs.diffuse_alpha_mode or "NONE"
@@ -1366,6 +1499,11 @@ def _build_materials(
             inferred_detail_decals[material_index],
             variant_e1_tint,
             variant_a5_tint,
+            (
+                source.parameters
+                if _uses_cloud_dome_presentation(source)
+                else None
+            ),
         )
         materials.append(material)
     return tuple(materials)
