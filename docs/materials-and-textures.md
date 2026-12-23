@@ -195,9 +195,17 @@ Multiply: color = diffuse * mix(1, layer, weight)
 ```
 
 The `layer_multiply` slot is multiplied in afterwards, weighted by its own
-alpha alone. About 13,300 materials in the PC release have layers. The game
-also dims specular by one minus the layer weight, and `light_map` textures add
-baked light. The importer reproduces neither.
+alpha alone. About 13,300 materials in the PC release have layers.
+
+Layers also dim the specular map, except on variants `0x101` and `0x103`:
+
+```text
+specular = specular * (1 - weight)
+specular = specular * mix(1, layer_multiply, alpha / 2)    0x00D only
+```
+
+`light_map` textures add baked light, and variants without layers scale their
+specular by vertex alpha. The importer reproduces neither.
 
 ### Padding
 
@@ -421,7 +429,8 @@ non-metallic.
   overlays on models such as `cwr_hel_def` (`00463172`).
 - Opacity color connects to Alpha and enables blended rendering.
 - Specular color is multiplied by the converted specular level before
-  connecting to Specular IOR Level.
+  connecting to Specular IOR Level. The layers of
+  [environment surfaces](#environment-surface-slots) then dim it.
 - A packed normal reconstructs red from image alpha, preserves green, forces
   blue to one, and passes through a Normal Map node at strength `0.5`.
 - Only the primary `normal` role is connected automatically. Detail,

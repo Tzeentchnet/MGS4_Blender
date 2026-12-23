@@ -2163,15 +2163,29 @@ with tempfile.TemporaryDirectory() as temporary:
             assert principled.inputs["Alpha"].is_linked == blended
 
     # Environment shaders add, multiply, or mix layers over the diffuse color.
-    # Entries hold the blend and the UV set of each layer.
-    for path_suffix, name_hash, expected_layers in (
-        ("/000f8359.mdn", 0x0055A669, (("ADD", "UV3"),)),
-        ("/00b7da0f.mdn", 0x008A9251, (("MULTIPLY", "UV3"),)),
+    # Entries hold the blend and the UV set of each layer, and the nodes that
+    # dim specular, last one first.
+    first_dim = "MGS4_Layer_Specular"
+    second_dim = "MGS4_Layer_Multiply_Specular"
+    for path_suffix, name_hash, expected_layers, expected_dims in (
+        ("/000f8359.mdn", 0x0055A669, (("ADD", "UV3"),), (first_dim,)),
+        ("/00b7da0f.mdn", 0x008A9251, (("MULTIPLY", "UV3"),), (first_dim,)),
+        # Flag 0x00020000 removes specular.
         (
             "/00f52c77.mdn",
             0x0060B68B,
             (("MIX", "UV2"), ("MULTIPLY", "UV3")),
+            None,
         ),
+        (
+            "/0060c885.mdn",
+            0x00879A04,
+            (("MIX", "UV2"), ("MULTIPLY", "UV3")),
+            (second_dim, first_dim),
+        ),
+        # Variants 0x101 and 0x103 keep full specular below their layer.
+        ("/00230750.mdn", 0x00C27C89, (("MIX", "UV3"),), ()),
+        ("/0005da18.mdn", 0x0072AB60, (("MULTIPLY", "UV3"),), ()),
     ):
         layer_asset = next(
             asset
@@ -2220,6 +2234,27 @@ with tempfile.TemporaryDirectory() as temporary:
             )
             uv_node = mapping.inputs["Vector"].links[0].from_node
             assert uv_node.uv_map == uv_map
+        specular = next(
+            node
+            for node in layered_material.node_tree.nodes
+            if node.bl_idname == "ShaderNodeBsdfPrincipled"
+        ).inputs["Specular IOR Level"]
+        assert specular.is_linked == (expected_dims is not None)
+        for node_name in expected_dims or ():
+            dim = specular.links[0].from_node
+            assert dim.name == node_name
+            weight = dim.inputs[0].links[0].from_node
+            if node_name == first_dim:
+                assert weight.name == "MGS4_Layer_Weight"
+                assert dim.blend_type == "MIX"
+                assert tuple(dim.inputs[2].default_value)[:3] == (0, 0, 0)
+            else:
+                assert weight.inputs[1].default_value == 0.5
+                assert dim.blend_type == "MULTIPLY"
+            specular = dim.inputs[1]
+        if expected_dims is not None:
+            source = specular.links[0].from_node.inputs[0].links[0].from_node
+            assert source["mgs4_role"] == "specular"
 
     cloud_catalog = GameCatalog(data_root)
     cloud_model = parse_mdn(

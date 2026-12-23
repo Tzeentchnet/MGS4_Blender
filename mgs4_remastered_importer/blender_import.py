@@ -108,17 +108,18 @@ _ENVIRONMENT_TEXTURE_ROLES = {
     ),
 }
 # How those shaders put the layer over the diffuse color. The weight is layer
-# alpha times vertex alpha, and Blender's Mix modes use the same formulas.
+# alpha times vertex alpha, and Blender's Mix modes use the same formulas. The
+# second entry tells whether the layer also hides the specular below it.
 _ENVIRONMENT_LAYER_BLENDS = {
-    0x003: "MIX",
-    0x004: "ADD",
-    0x005: "MULTIPLY",
-    0x00A: "MIX",
-    0x00C: "MULTIPLY",
-    0x00D: "MIX",
-    0x100: "MIX",
-    0x101: "MIX",
-    0x103: "MULTIPLY",
+    0x003: ("MIX", True),
+    0x004: ("ADD", True),
+    0x005: ("MULTIPLY", True),
+    0x00A: ("MIX", True),
+    0x00C: ("MULTIPLY", True),
+    0x00D: ("MIX", True),
+    0x100: ("MIX", True),
+    0x101: ("MIX", False),
+    0x103: ("MULTIPLY", False),
 }
 _TREE_MASK_MIN_AXIS_RATIO = 0.4
 _TREE_MASK_MIN_TRIANGLES = 512
@@ -1460,6 +1461,46 @@ def _connect_cloud_dome(
     return tint.outputs["Color"]
 
 
+def _dim_layer_specular(
+    material: bpy.types.Material,
+    parent,
+    specular: bpy.types.NodeSocket,
+    layer: bpy.types.Node,
+    weight: bpy.types.NodeSocket,
+) -> None:
+    """Reduce a connected specular level where a layer covers the surface."""
+    nodes = material.node_tree.nodes
+    links = material.node_tree.links
+    multiply_layer = layer["mgs4_role"] == "layer_multiply"
+    dim = nodes.new("ShaderNodeMixRGB")
+    dim.parent = parent
+    if multiply_layer:
+        # The game applies half of this layer's darkening to specular.
+        half = nodes.new("ShaderNodeMath")
+        half.name = "MGS4_Layer_Multiply_Specular_Weight"
+        half.label = "Half of Layer Alpha"
+        half.operation = "MULTIPLY"
+        half.inputs[1].default_value = 0.5
+        half.parent = parent
+        half.location = (220.0, 640.0)
+        links.new(weight, half.inputs[0])
+        weight = half.outputs["Value"]
+        dim.name = "MGS4_Layer_Multiply_Specular"
+        dim.label = "Specular x Half of Layer"
+        dim.blend_type = "MULTIPLY"
+        dim.location = (440.0, 420.0)
+        links.new(layer.outputs["Color"], dim.inputs[2])
+    else:
+        dim.name = "MGS4_Layer_Specular"
+        dim.label = "Specular x (1 - Layer Weight)"
+        dim.blend_type = "MIX"
+        dim.location = (220.0, 420.0)
+        dim.inputs[2].default_value = (0.0, 0.0, 0.0, 1.0)
+    links.new(weight, dim.inputs[0])
+    links.new(specular.links[0].from_socket, dim.inputs[1])
+    links.new(dim.outputs["Color"], specular)
+
+
 def _connect_environment_layers(
     material: bpy.types.Material,
     parent,
@@ -1467,6 +1508,7 @@ def _connect_environment_layers(
     layer_nodes: list[bpy.types.Node],
     blend_type: str,
     vertex_node: bpy.types.Node,
+    specular: bpy.types.NodeSocket | None,
 ) -> bpy.types.NodeSocket:
     """Put the layers over the diffuse color, as the game's shaders do."""
     nodes = material.node_tree.nodes
@@ -1500,6 +1542,8 @@ def _connect_environment_layers(
         links.new(color, blend.inputs[1])
         links.new(layer.outputs["Color"], blend.inputs[2])
         color = blend.outputs["Color"]
+        if specular is not None and specular.is_linked:
+            _dim_layer_specular(material, parent, specular, layer, weight)
     return color
 
 
@@ -1516,7 +1560,7 @@ def _connect_material_presentation(
     cloud_dome_parameters: (
         tuple[tuple[float, float, float, float], ...] | None
     ),
-    layer_blend: str | None,
+    environment_layers: tuple[str, bool] | None,
 ) -> None:
     nodes = material.node_tree.nodes
     links = material.node_tree.links
@@ -1552,7 +1596,7 @@ def _connect_material_presentation(
         and cloud_dome_parameters is None
     )
     use_layers = (
-        layer_blend is not None
+        environment_layers is not None
         and options.layer_mode == LAYER_MODE_CONSERVATIVE
         and texture_outputs.base_color is not None
         and bool(texture_outputs.layer_nodes)
@@ -1619,7 +1663,9 @@ def _connect_material_presentation(
         vertex_node.parent = presentation_frame
         vertex_node.location = (0.0, 0.0)
 
+    layer_blend = "NONE"
     if use_layers and vertex_node is not None:
+        layer_blend, dims_specular = environment_layers
         base_color_output = _connect_environment_layers(
             material,
             presentation_frame,
@@ -1627,6 +1673,7 @@ def _connect_material_presentation(
             texture_outputs.layer_nodes,
             layer_blend,
             vertex_node,
+            principled.inputs["Specular IOR Level"] if dims_specular else None,
         )
 
     if use_horizon_blend and vertex_node is not None:
@@ -1700,7 +1747,7 @@ def _connect_material_presentation(
     material["mgs4_sky_horizon_blend"] = use_horizon_blend
     material["mgs4_sky_brightness"] = use_sky_brightness
     material["mgs4_cloud_dome_blend"] = use_cloud_dome
-    material["mgs4_layer_blend"] = layer_blend if use_layers else "NONE"
+    material["mgs4_layer_blend"] = layer_blend
     material["mgs4_diffuse_alpha_enabled"] = texture_outputs.diffuse_alpha
     material["mgs4_diffuse_alpha_mode"] = (
         texture_outputs.diffuse_alpha_mode or "NONE"
