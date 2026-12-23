@@ -127,6 +127,8 @@ _ENVIRONMENT_LAYER_BLENDS = {
 _TREE_MASK_MIN_AXIS_RATIO = 0.4
 _TREE_MASK_MIN_TRIANGLES = 512
 _VARIANT_50_VEGETATION_MIN_AXIS_RATIO = 0.1
+# The claymore mine's material, whose diffuse slot already holds its full color.
+_CLAYMORE_MATERIAL_HASH = 0x000318EC
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,6 +405,19 @@ def _texture_roles(material: MdnMaterial) -> tuple[str, ...]:
 
 
 def _uses_variant_50_color_presentation(material: MdnMaterial) -> bool:
+    """Match materials that show their specular map as Base Color.
+
+    The game's shader reads slot 0 as diffuse and slot 2 as specular. These
+    materials have an almost black diffuse map and get their look from strong
+    highlights, which Blender would not show.
+    """
+    return (
+        _has_variant_50_control_signature(material)
+        and material.name_hash != _CLAYMORE_MATERIAL_HASH
+    )
+
+
+def _has_variant_50_control_signature(material: MdnMaterial) -> bool:
     return (
         material.flags == 0x00000050
         and material.texture_count == 4
@@ -503,7 +518,7 @@ def _uses_cloud_dome_presentation(material: MdnMaterial) -> bool:
 
 def _uses_control_parameter_0(material: MdnMaterial) -> bool:
     """Match materials whose first parameter is control data, not a color."""
-    return _uses_variant_50_color_presentation(material) or (
+    return _has_variant_50_control_signature(material) or (
         material.flags == 0x00000060 and material.texture_count == 5
     )
 

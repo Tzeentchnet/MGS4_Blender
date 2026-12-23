@@ -239,11 +239,17 @@ Exact four-texture `0x00000050` materials whose first parameter is
 `(3, 0, 0, 1)` use the observed slot order `secondary_color`, `normal`,
 `diffuse`, `specular_gradient`. Slot 2 supplies Base Color while slot 0
 remains available as an unconnected sRGB node. Across the model corpus this
-signature occurs 15 times, covering six distinct texture sets. The order suits
-the handprint and signature materials in `00B267E5`, where slot 0 is a much
-darker version of slot 2. It does not suit the claymore mine on `00E86E8A` and
-five other models: there slot 2 is the darker texture, so the mine looks too
-dark.
+signature occurs 15 times, covering six distinct texture sets.
+
+This order is a stand-in, not the game's. The game's shader for flags
+`0x00000050` reads the four slots as `diffuse`, `normal`, `specular`, and
+`specular_gradient`, and uses the first component of parameter zero as the
+specular exponent. The handprint and signature materials in `00B267E5` have an
+almost black diffuse map and get their look from strong highlights, which the
+importer does not reproduce, so it shows their specular map instead.
+
+The claymore mine, `MGS4_MAT_000318EC` on `005E841B` and five other models, has
+its full color in slot 0. It keeps the game's order.
 
 Two-texture `0x00100060` materials are sky domes with slots `diffuse` and
 `horizon`; see [Sky domes](#sky-domes).
@@ -273,9 +279,10 @@ Parameter zero's RGB components become Base Color. Non-finite, effectively
 zero, or invalid values fall back to `(0.8, 0.8, 0.8)`. Components are
 clamped to Blender's zero-to-one range.
 
-The exact variant-`0x50` signature described above treats parameter zero as
-shader-specific control data instead. Its neutral fallback avoids presenting
-the `(3, 0, 0, 1)` control value as a red Blender material color.
+The exact variant-`0x50` signature described above, including the claymore mine,
+treats parameter zero as shader-specific control data instead. Its neutral
+fallback avoids presenting the `(3, 0, 0, 1)` control value as a red Blender
+material color.
 
 All 135 five-texture `0x00000060` materials store `(N, 0, 0, 1)` or
 `(N, 0, 0, -1)` in parameter zero, with `N` from 1 to 512. This is also control

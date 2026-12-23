@@ -187,7 +187,8 @@ Model, Stage Area, and Mission imports expose three presentation controls:
   `(3, 0, 0, 1)` control parameter present slot 2 as Base Color and retain
   slot 0 as an unconnected secondary-color node. This covers the handprint
   and signature surfaces in `00B267E5` without showing the control parameter
-  as a red viewport material.
+  as a red viewport material. The claymore mine shares the parameter but uses
+  its ordinary diffuse texture in slot 0.
 - Generic two-texture diffuse alpha on render-family `0x10` is never blended.
   Grass-card meshes with render-state bit `0x00001000` use dithered masks, and
   other surfaces follow the cutout rule below.

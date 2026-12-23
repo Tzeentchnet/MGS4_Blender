@@ -1551,6 +1551,51 @@ with tempfile.TemporaryDirectory() as temporary:
         for slot in dress_mesh.material_slots
         if slot.material["mgs4_name_hash"] & 0xFFFFFFFF == 0x00609444
     } == {"BLENDED"}
+    # The claymore mine shares the handprints' control value, but its color is
+    # in the diffuse slot.
+    claymore_asset = next(
+        asset
+        for asset in overlay_catalog.assets
+        if asset.virtual_path.endswith("005e841b.mdn")
+    )
+    claymore_model = parse_mdn(overlay_catalog.read(claymore_asset))
+    assert claymore_model.materials[0].parameters[0] == (3.0, 0.0, 0.0, 1.0)
+    assert _texture_roles(claymore_model.materials[0]) == (
+        "diffuse",
+        "normal",
+        "specular",
+        "specular_gradient",
+    )
+    claymore_import = import_mdn_model(
+        bpy.context,
+        claymore_model,
+        name="MGS4_CLAYMORE",
+        resolver=resolver,
+    )
+    assert not claymore_import.warnings
+    claymore_material = next(
+        slot.material
+        for mesh_object in claymore_import.objects
+        if mesh_object.type == "MESH"
+        for slot in mesh_object.material_slots
+    )
+    assert not claymore_material["mgs4_variant_50_color_presentation"]
+    # The control value must not become a red viewport color.
+    assert all(
+        abs(component - expected) < 1e-6
+        for component, expected in zip(
+            claymore_material.diffuse_color,
+            (0.8, 0.8, 0.8, 1.0),
+        )
+    )
+    claymore_color = next(
+        node
+        for node in claymore_material.node_tree.nodes
+        if node.bl_idname == "ShaderNodeTexImage"
+        and node.get("mgs4_role") == "diffuse"
+    )
+    assert claymore_color["mgs4_texture_hash"] & 0xFFFFFFFF == 0x006BE20F
+    assert claymore_color.outputs["Color"].is_linked
     # Untextured helper hulls are imported but hidden.
     helper_asset = next(
         asset
