@@ -279,14 +279,12 @@ Parameter zero's RGB components become Base Color. Non-finite, effectively
 zero, or invalid values fall back to `(0.8, 0.8, 0.8)`. Components are
 clamped to Blender's zero-to-one range.
 
-The exact variant-`0x50` signature described above, including the claymore mine,
-treats parameter zero as shader-specific control data instead. Its neutral
-fallback avoids presenting the `(3, 0, 0, 1)` control value as a red Blender
-material color.
-
-All 135 five-texture `0x00000060` materials store `(N, 0, 0, 1)` or
-`(N, 0, 0, -1)` in parameter zero, with `N` from 1 to 512. This is also control
-data and uses the same neutral fallback.
+Object shaders `0x50`, `0x51`, `0x52`, `0x60`, and `0x61`, with or without flag
+`0x00001000` and no other high flags, store control data there instead. The
+game's shaders read its components as separate numbers. The first is the
+specular exponent, usually from 1 to 512, so using the parameter as a color
+would turn most of these materials red. All 1,734 of them use the neutral
+fallback, which shows in Solid view and when textures are not imported.
 
 Principled Alpha remains `1.0` unless an `opacity` texture role, a recognized
 diffuse-alpha material, a variant-`0xA5` parameter, or vertex alpha supplies an

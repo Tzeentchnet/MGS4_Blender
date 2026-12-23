@@ -25,6 +25,7 @@ from mgs4_remastered_importer.blender_import import (  # noqa: E402
     _material_render_families,
     _mesh_alpha_mode,
     _texture_roles,
+    _uses_control_parameter_0,
     _uses_diffuse_alpha,
     _variant_a5_tint,
     _variant_a5_translucency,
@@ -1596,6 +1597,55 @@ with tempfile.TemporaryDirectory() as temporary:
     )
     assert claymore_color["mgs4_texture_hash"] & 0xFFFFFFFF == 0x006BE20F
     assert claymore_color.outputs["Color"].is_linked
+    # These shaders store numbers, not a color, in the first parameter. Other
+    # shaders keep their color.
+    for control_name, control_flags in (
+        ("00386822.mdn", {0x60, 0x1050}),
+        ("0059c402.mdn", {0x61}),
+        ("0091d1f0.mdn", {0x1061}),
+        ("00a4a19f.mdn", {0x51}),
+    ):
+        control_asset = next(
+            asset
+            for asset in overlay_catalog.assets
+            if asset.virtual_path.endswith(control_name)
+        )
+        control_model = parse_mdn(overlay_catalog.read(control_asset))
+        control_existing = {
+            material.as_pointer() for material in bpy.data.materials
+        }
+        import_mdn_model(
+            bpy.context,
+            control_model,
+            name="MGS4_CONTROL_PARAMETER",
+            resolver=None,
+        )
+        control_seen = set()
+        for material in bpy.data.materials:
+            if material.as_pointer() in control_existing:
+                continue
+            flags = material["mgs4_flags"] & 0xFFFFFFFF
+            if flags & ~0x1000 not in {0x50, 0x51, 0x52, 0x60, 0x61}:
+                continue
+            control_seen.add(flags)
+            principled = next(
+                node
+                for node in material.node_tree.nodes
+                if node.bl_idname == "ShaderNodeBsdfPrincipled"
+            )
+            for color in (
+                material.diffuse_color,
+                principled.inputs["Base Color"].default_value,
+            ):
+                assert all(abs(channel - 0.8) < 1e-6 for channel in color[:3])
+        assert control_flags <= control_seen, (control_name, control_seen)
+    assert _uses_control_parameter_0(
+        replace(claymore_model.materials[0], flags=0x00001052)
+    )
+    for color_flags in (0x000000E1, 0x00000041, 0x00100050, 0x00100061):
+        assert not _uses_control_parameter_0(
+            replace(claymore_model.materials[0], flags=color_flags)
+        )
     # Untextured helper hulls are imported but hidden.
     helper_asset = next(
         asset

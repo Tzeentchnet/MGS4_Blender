@@ -129,6 +129,9 @@ _TREE_MASK_MIN_TRIANGLES = 512
 _VARIANT_50_VEGETATION_MIN_AXIS_RATIO = 0.1
 # The claymore mine's material, whose diffuse slot already holds its full color.
 _CLAYMORE_MATERIAL_HASH = 0x000318EC
+# Object shaders, keyed by flags without bit 0x1000, that read the first
+# parameter as separate numbers, such as the specular exponent.
+_CONTROL_PARAMETER_0_SHADERS = frozenset({0x50, 0x51, 0x52, 0x60, 0x61})
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,15 +415,9 @@ def _uses_variant_50_color_presentation(material: MdnMaterial) -> bool:
     highlights, which Blender would not show.
     """
     return (
-        _has_variant_50_control_signature(material)
-        and material.name_hash != _CLAYMORE_MATERIAL_HASH
-    )
-
-
-def _has_variant_50_control_signature(material: MdnMaterial) -> bool:
-    return (
         material.flags == 0x00000050
         and material.texture_count == 4
+        and material.name_hash != _CLAYMORE_MATERIAL_HASH
         and bool(material.parameters)
         and all(
             abs(component - expected) < 1e-6
@@ -518,9 +515,7 @@ def _uses_cloud_dome_presentation(material: MdnMaterial) -> bool:
 
 def _uses_control_parameter_0(material: MdnMaterial) -> bool:
     """Match materials whose first parameter is control data, not a color."""
-    return _has_variant_50_control_signature(material) or (
-        material.flags == 0x00000060 and material.texture_count == 5
-    )
+    return material.flags & ~0x00001000 in _CONTROL_PARAMETER_0_SHADERS
 
 
 def _diffuse_alpha_mode(
