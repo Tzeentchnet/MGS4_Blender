@@ -96,7 +96,7 @@ Blender 5.2 or newer is required. The integration tests pass on 5.2.2 and
    build one from source with `python .\build_extension.py`, which writes it to
    `dist/`. Version 1.3.0 and older lack the retail level names, the fixes
    for importing `s02a50l` and `s04a65l`, and corrected model placement. If
-   1.5.0 is not on the releases page yet, build it from source.
+   1.6.0 is not on the releases page yet, build it from source.
 2. In Blender, open **Edit > Preferences > Extensions**.
 3. Use the menu in the upper-right and choose **Install from Disk**.
 4. Select the ZIP and enable **MGS4 Remastered Importer**.
@@ -365,7 +365,7 @@ add-on preferences and saves custom asset names, so point
 
 ```powershell
 $env:BLENDER_USER_RESOURCES = Join-Path $env:TEMP 'mgs4-blender-test'
-$zip = '.\dist\mgs4_remastered_importer-1.5.0.zip'
+$zip = '.\dist\mgs4_remastered_importer-1.6.0.zip'
 & $blender --command extension validate $zip
 & $blender --command extension install-file -r user_default -e $zip
 & $blender --background --python-exit-code 1 `
