@@ -394,6 +394,11 @@ non-metallic.
   `00BE909E`, ladders, gates, chain-link fences, and shop signs. Many textures
   are atlases, so a material can be masked although its faces sample only
   opaque texels, as for `MGS4_MAT_00F9864C` on `s01a33a_Mesh_045`.
+- The lowest alpha may be 0.01, or 0.05 on environment surfaces without flag
+  `0x00010000`, whose shaders read alpha as opacity. The higher limit covers
+  the frayed parasol cloth of `00F7877E`. The highest alpha must be at least
+  0.89. The hedge `MGS4_MAT_00A874C0` on `009C9E56` stays solid: it is a closed
+  box, and its UVs avoid the transparent strip of its texture.
 - Some other cutouts sit on meshes that carry neither render-state bit
   `0x00001000` nor `0x00000010`. Variant `0x01` materials with three or four
   textures and three-texture `0x00100050` materials then use the same
@@ -648,7 +653,7 @@ unsigned value is required.
 | Material | `mgs4_missing_texture_count` | Number of unresolved texture slots |
 | Image | `mgs4_texture_hash` | Source texture hash |
 | Image | `mgs4_interpretation` | `COLOR` or `DATA` |
-| Image | `mgs4_full_alpha_range` | Cached cutout test: alpha runs from transparent to opaque |
+| Image | `mgs4_alpha_range` | Cached lowest and highest alpha, for the cutout test |
 | Image | `mgs4_missing_texture` | Generated missing-texture checker |
 | Image Texture node | `mgs4_texture_hash` | Referenced texture hash |
 | Image Texture node | `mgs4_texture_flags` | MDN texture flags |

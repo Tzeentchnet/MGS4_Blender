@@ -613,19 +613,30 @@ def _load_texture_image(
     return image
 
 
-def _has_full_alpha_range(image: bpy.types.Image) -> bool:
+def _has_full_alpha_range(
+    material: MdnMaterial,
+    image: bpy.types.Image,
+) -> bool:
     """Tell cutouts from packed gray alpha, which never reaches both ends."""
-    cached = image.get("mgs4_full_alpha_range")
-    if cached is not None:
-        return bool(cached)
-    full_range = False
-    if image.channels == 4 and image.size[0] and image.size[1]:
-        pixels = np.empty(len(image.pixels), dtype=np.float32)
-        image.pixels.foreach_get(pixels)
-        alpha = pixels[3::4]
-        full_range = bool(alpha.min() <= 0.01 and alpha.max() >= 0.89)
-    image["mgs4_full_alpha_range"] = full_range
-    return full_range
+    alpha_range = image.get("mgs4_alpha_range")
+    if alpha_range is None:
+        alpha_range = (1.0, 1.0)
+        if image.channels == 4 and image.size[0] and image.size[1]:
+            pixels = np.empty(len(image.pixels), dtype=np.float32)
+            image.pixels.foreach_get(pixels)
+            alpha = pixels[3::4]
+            alpha_range = (float(alpha.min()), float(alpha.max()))
+        image["mgs4_alpha_range"] = alpha_range
+    # Environment shaders without flag 0x00010000 read alpha as opacity, so
+    # nearly transparent texels are enough there. The limit stays below the
+    # hedge of 009C9E56 (0.098), a solid box that samples no such texels.
+    reads_alpha = (
+        _is_environment_surface(material) and not material.flags & 0x00010000
+    )
+    return (
+        alpha_range[0] <= (0.05 if reads_alpha else 0.01)
+        and alpha_range[1] >= 0.89
+    )
 
 
 def _missing_texture_image(
@@ -828,7 +839,7 @@ def _new_texture_nodes(
                 and cutout_candidate
                 and not missing
                 and texture_source.format in _ALPHA_CAPABLE_TEXTURE_FORMATS
-                and _has_full_alpha_range(image)
+                and _has_full_alpha_range(source_material, image)
             ):
                 diffuse_alpha_mode = _DIFFUSE_ALPHA_MASKED
                 outputs.inferred_cutout = True

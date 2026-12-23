@@ -2031,6 +2031,12 @@ with tempfile.TemporaryDirectory() as temporary:
     cutout_catalog = GameCatalog(data_root)
     for path_suffix, expected_cutouts in (
         ("s00a10l/cache/00873cb3.mdn", {(0x00000001, None): "MASKED"}),
+        # A frayed cloth is cut out, but a boxy hedge with dark gaps is solid.
+        ("/00f7877e.mdn", {(0x00120000, 0x00DC6574): "MASKED"}),
+        (
+            "s00a10l/cache/009c9e56.mdn",
+            {(0x00120000, 0x00A874C0): "NONE"},
+        ),
         ("0000001e/cache/00be63cc.mdn", {(0x00100031, None): "MASKED"}),
         (
             "00000001/cache/0085ff3c.mdn",
