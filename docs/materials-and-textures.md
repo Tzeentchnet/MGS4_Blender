@@ -178,7 +178,7 @@ specular and environment map. The variant is `flags & 0xFFF`.
 | `0x00A`, `0x101` | `specular`, `layer`, `environment`, `detail_normal` | `layer`, `detail_normal` | Mix |
 | `0x00C`, `0x103` | `specular`, `layer`, `environment`, `detail_normal` | `layer`, `detail_normal` | Multiply |
 | `0x00D` | `layer`, `layer_multiply`, `environment`, `specular` | `layer`, `layer_multiply` | Mix, then Multiply |
-| `0x100` | `specular`, `layer`, `environment` | `light_map`, `layer` | Mix |
+| `0x100` | `light_map`, `layer`, `environment` | `light_map`, `layer` | Mix |
 
 The game's vertex shaders give each slot its own UV set, so slot 2 samples
 `UV2`. The exceptions are environment maps, which are sampled by reflection,
@@ -204,8 +204,28 @@ specular = specular * (1 - weight)
 specular = specular * mix(1, layer_multiply, alpha / 2)    0x00D only
 ```
 
-`light_map` textures add baked light, and variants without layers scale their
-specular by vertex alpha. The importer reproduces neither.
+Variants without layers scale their specular by vertex alpha, which the
+importer does not reproduce.
+
+A `light_map` texture holds baked light. RGB is its color, and alpha its
+brightness on a logarithmic scale. The game adds it to the other light that
+reaches the surface:
+
+```text
+light = light_map.rgb * 1.06 ^ (light_map.alpha * 255 - 128)
+color = color + surface color * light
+```
+
+The surface color includes layers but not vertex color, which the game adds as
+separate light. The importer connects the product to Emission Color, so baked
+light shows without any lamp in the scene. In Cycles, these surfaces also cast
+that light onto others. Set Emission Strength to zero to light a model from
+scratch. The game's shaders apply no gamma to these textures, so the Images
+are Non-Color.
+
+Light maps occur on about 590 materials in seven models of the PC release:
+`000B011D`, `001389FA`, `002DA753`, `00416BA4`, `00755FE0`, `008924A9`, and
+`00C53F05`. Vertex color is almost black on most of them.
 
 ### Padding
 
@@ -279,9 +299,9 @@ non-metallic.
 - Every resolved texture receives an Image Texture, UV Map, and Mapping node.
 - MDN scale and offset values drive the Mapping node. Every model in the PC
   release stores the identity transform, so other values are untested.
-- `cloud`, `diffuse`, `layer`, `layer_multiply`, `light_map`, `environment`,
-  `horizon`, `opacity`, and `secondary_color` roles use sRGB Images. Normal, specular, incidence,
-  gradient, mask, and unknown roles use Non-Color Images.
+- `cloud`, `diffuse`, `layer`, `layer_multiply`, `environment`, `horizon`,
+  `opacity`, and `secondary_color` roles use sRGB Images. Normal, specular, incidence,
+  gradient, light-map, mask, and unknown roles use Non-Color Images.
 - Resolved Images use the Channel Packed alpha mode. Alpha often holds packed
   data instead of opacity, and with Blender's default Straight mode an
   unconnected Alpha output is multiplied into the color. That made opaque
@@ -434,7 +454,7 @@ non-metallic.
 - A packed normal reconstructs red from image alpha, preserves green, forces
   blue to one, and passes through a Normal Map node at strength `0.5`.
 - Only the primary `normal` role is connected automatically. Detail,
-  incidence, environment, light-map, gradient, and unknown nodes, and layers
+  incidence, environment, gradient, and unknown nodes, and layers
   outside environment surfaces, remain available for inspection or manual node
   work.
 - An outer frame identifies the complete material flags and shader variant.
@@ -599,6 +619,7 @@ unsigned value is required.
 | Material | `mgs4_texture_count` | Declared active texture count |
 | Material | `mgs4_layer_mode` | Conservative or first-layer presentation |
 | Material | `mgs4_layer_blend` | `MIX`, `ADD`, `MULTIPLY`, or `NONE` for the first layer |
+| Material | `mgs4_light_map` | A baked light map drives Emission Color |
 | Material | `mgs4_vertex_color_available` | All users have meaningful vertex RGB |
 | Material | `mgs4_vertex_alpha_available` | All users have meaningful vertex alpha |
 | Material | `mgs4_inferred_detail_decal` | Decal or glass that vertex alpha fades out |
@@ -651,7 +672,7 @@ not recovered HLSL and not a byte-for-byte recreation of the game renderer.
 - Unsupported texture formats raise an explicit error.
 - Texture-role mappings are incomplete for unknown material variants.
 - Layers are blended only on environment surfaces. Detail composition,
-  environment sampling, light maps, incidence, and gradient composition are
+  environment sampling, incidence, and gradient composition are
   not reconstructed automatically. First Layer Preview is a direct Base Color
   substitution, not blending.
 - Cubemap or other runtime sampling behavior is not inferred from the image

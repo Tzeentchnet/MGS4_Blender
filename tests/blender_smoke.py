@@ -2256,6 +2256,60 @@ with tempfile.TemporaryDirectory() as temporary:
             source = specular.links[0].from_node.inputs[0].links[0].from_node
             assert source["mgs4_role"] == "specular"
 
+    # Baked light maps are added to the surface color as emission.
+    light_map_asset = next(
+        asset
+        for asset in cutout_catalog.assets
+        if asset.virtual_path.endswith("/00c53f05.mdn")
+    )
+    light_map_import = import_mdn_model(
+        bpy.context,
+        parse_mdn(cutout_catalog.read(light_map_asset)),
+        name="MGS4_LIGHT_MAP",
+        resolver=resolver,
+    )
+    assert not light_map_import.warnings
+    light_mapped = {
+        material["mgs4_name_hash"] & 0xFFFFFFFF: material
+        for mesh_object in light_map_import.objects
+        if mesh_object.type == "MESH"
+        for material in mesh_object.data.materials
+        if material["mgs4_light_map"]
+    }
+    assert set(light_mapped) == {0x0017F7E1}
+    light_map_material = light_mapped[0x0017F7E1]
+    light_map_principled = next(
+        node
+        for node in light_map_material.node_tree.nodes
+        if node.bl_idname == "ShaderNodeBsdfPrincipled"
+    )
+    assert light_map_principled.inputs["Emission Strength"].default_value == 1
+    lit = light_map_principled.inputs["Emission Color"].links[0].from_node
+    assert lit.name == "MGS4_Light_Map"
+    assert lit.inputs[0].links[0].from_node["mgs4_role"] == "diffuse"
+    baked_light = lit.inputs[1].links[0].from_node
+    light_map_node = baked_light.inputs[0].links[0].from_node
+    assert light_map_node["mgs4_role"] == "light_map"
+    assert light_map_node.image.colorspace_settings.name == "Non-Color"
+    light_map_uv = (
+        light_map_node.inputs["Vector"]
+        .links[0]
+        .from_node.inputs["Vector"]
+        .links[0]
+        .from_node
+    )
+    assert light_map_uv.uv_map == "UV2"
+    brightness = baked_light.inputs["Scale"].links[0].from_node
+    assert brightness.operation == "POWER"
+    assert abs(brightness.inputs[0].default_value - 1.06) < 1e-6
+    exponent = brightness.inputs[1].links[0].from_node
+    assert exponent.operation == "MULTIPLY_ADD"
+    assert exponent.inputs[0].links[0].from_node == light_map_node
+    assert exponent.inputs[0].links[0].from_socket.name == "Alpha"
+    assert tuple(
+        exponent.inputs[index].default_value for index in (1, 2)
+    ) == (255.0, -128.0)
+
     cloud_catalog = GameCatalog(data_root)
     cloud_model = parse_mdn(
         cloud_catalog.read(

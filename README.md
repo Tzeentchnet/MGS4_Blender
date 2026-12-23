@@ -221,6 +221,9 @@ Model, Stage Area, and Mission imports expose three presentation controls:
   in texture alpha. Lower Emission Strength to dim it. Cloud domes with flags
   `0x00100061` layer two cloud textures over the sky with the game's own
   shader formula.
+- Seven stage models, such as the warehouse `002DA753`, carry baked light
+  maps. They are connected as emission, so lit areas show without any lamps.
+  Set Emission Strength to zero to light them yourself.
 - Two-texture variant-`0xA5` reflective materials use fractional material
   parameter 2 W as blended opacity and parameter 3 W as roughness. This
   restores translucent glasses, visors, and vehicle windows whose diffuse

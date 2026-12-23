@@ -30,6 +30,8 @@ _ALPHA_CAPABLE_TEXTURE_FORMATS = frozenset(
 )
 # The game's sky shader multiplies color by 2 ^ (alpha * 7.285127).
 _SKY_BRIGHTNESS_BASE = 2.0**7.285127
+# Light maps store brightness as 1.06 ^ (alpha * 255 - 128).
+_LIGHT_MAP_BASE = 1.06
 _DIFFUSE_ALPHA_BLENDED = "BLENDED"
 _DIFFUSE_ALPHA_MASKED = "MASKED"
 # Object shaders whose diffuse alpha follows the mesh render state, keyed by
@@ -97,7 +99,8 @@ _ENVIRONMENT_TEXTURE_ROLES = {
         ("layer", "layer_multiply", "environment", "specular"),
         ("layer", "layer_multiply"),
     ),
-    0x100: (("specular", "layer", "environment"), ("light_map", "layer")),
+    # The first shader also uses the light map's color as its specular map.
+    0x100: (("light_map", "layer", "environment"), ("light_map", "layer")),
     0x101: (
         ("specular", "layer", "environment", "detail_normal"),
         ("layer", "detail_normal"),
@@ -163,6 +166,7 @@ class _MaterialTextureOutputs:
     cloud_nodes: list[bpy.types.Node] = field(default_factory=list)
     cloud_mask: bpy.types.NodeSocket | None = None
     layer_nodes: list[bpy.types.Node] = field(default_factory=list)
+    light_map: bpy.types.Node | None = None
     opacity: bpy.types.NodeSocket | None = None
     diffuse_alpha: bool = False
     diffuse_alpha_mode: str | None = None
@@ -568,7 +572,6 @@ _COLOR_TEXTURE_ROLES = frozenset(
         "horizon",
         "layer",
         "layer_multiply",
-        "light_map",
         "opacity",
         "secondary_color",
     }
@@ -853,6 +856,9 @@ def _new_texture_nodes(
         elif role in {"layer", "layer_multiply"}:
             if not missing:
                 outputs.layer_nodes.append(image_node)
+        elif role == "light_map":
+            if not missing:
+                outputs.light_map = image_node
         elif role == "opacity":
             if outputs.opacity is None:
                 outputs.opacity = image_node.outputs["Color"]
@@ -1468,7 +1474,7 @@ def _dim_layer_specular(
     layer: bpy.types.Node,
     weight: bpy.types.NodeSocket,
 ) -> None:
-    """Reduce a connected specular level where a layer covers the surface."""
+    """Reduce the specular level where a layer covers the surface."""
     nodes = material.node_tree.nodes
     links = material.node_tree.links
     multiply_layer = layer["mgs4_role"] == "layer_multiply"
@@ -1497,7 +1503,10 @@ def _dim_layer_specular(
         dim.location = (220.0, 420.0)
         dim.inputs[2].default_value = (0.0, 0.0, 0.0, 1.0)
     links.new(weight, dim.inputs[0])
-    links.new(specular.links[0].from_socket, dim.inputs[1])
+    if specular.is_linked:
+        links.new(specular.links[0].from_socket, dim.inputs[1])
+    else:
+        dim.inputs[1].default_value = (*(specular.default_value,) * 3, 1.0)
     links.new(dim.outputs["Color"], specular)
 
 
@@ -1542,9 +1551,61 @@ def _connect_environment_layers(
         links.new(color, blend.inputs[1])
         links.new(layer.outputs["Color"], blend.inputs[2])
         color = blend.outputs["Color"]
-        if specular is not None and specular.is_linked:
+        if specular is not None and (
+            specular.is_linked or specular.default_value > 0.0
+        ):
             _dim_layer_specular(material, parent, specular, layer, weight)
     return color
+
+
+def _connect_light_map(
+    material: bpy.types.Material,
+    parent,
+    principled,
+    base_color: bpy.types.NodeSocket,
+    light_map: bpy.types.Node,
+) -> None:
+    """Emit the baked light that the game's shaders add to a surface."""
+    nodes = material.node_tree.nodes
+    links = material.node_tree.links
+    exponent = nodes.new("ShaderNodeMath")
+    exponent.name = "MGS4_Light_Map_Exponent"
+    exponent.label = "Alpha x 255 - 128"
+    exponent.operation = "MULTIPLY_ADD"
+    exponent.inputs[1].default_value = 255.0
+    exponent.inputs[2].default_value = -128.0
+    exponent.parent = parent
+    exponent.location = (0.0, -640.0)
+    links.new(light_map.outputs["Alpha"], exponent.inputs[0])
+
+    brightness = nodes.new("ShaderNodeMath")
+    brightness.name = "MGS4_Light_Map_Brightness"
+    brightness.label = "1.06 ^ Exponent"
+    brightness.operation = "POWER"
+    brightness.inputs[0].default_value = _LIGHT_MAP_BASE
+    brightness.parent = parent
+    brightness.location = (220.0, -640.0)
+    links.new(exponent.outputs["Value"], brightness.inputs[1])
+
+    light = nodes.new("ShaderNodeVectorMath")
+    light.name = "MGS4_Light_Map_Light"
+    light.label = "Light Map Color x Brightness"
+    light.operation = "SCALE"
+    light.parent = parent
+    light.location = (440.0, -640.0)
+    links.new(light_map.outputs["Color"], light.inputs[0])
+    links.new(brightness.outputs["Value"], light.inputs["Scale"])
+
+    lit = nodes.new("ShaderNodeVectorMath")
+    lit.name = "MGS4_Light_Map"
+    lit.label = "Surface Color x Baked Light"
+    lit.operation = "MULTIPLY"
+    lit.parent = parent
+    lit.location = (660.0, -640.0)
+    links.new(base_color, lit.inputs[0])
+    links.new(light.outputs["Vector"], lit.inputs[1])
+    links.new(lit.outputs["Vector"], principled.inputs["Emission Color"])
+    principled.inputs["Emission Strength"].default_value = 1.0
 
 
 def _connect_material_presentation(
@@ -1601,11 +1662,16 @@ def _connect_material_presentation(
         and texture_outputs.base_color is not None
         and bool(texture_outputs.layer_nodes)
     )
+    use_light_map = (
+        texture_outputs.base_color is not None
+        and texture_outputs.light_map is not None
+    )
     vertex_node = None
     presentation_frame = None
 
     if (
         use_vertex_color
+        or use_light_map
         or use_layers
         or use_vertex_alpha
         or use_horizon_blend
@@ -1698,6 +1764,16 @@ def _connect_material_presentation(
             use_vertex_color,
         )
 
+    # The game adds baked light and vertex color, so neither scales the other.
+    if use_light_map:
+        _connect_light_map(
+            material,
+            presentation_frame,
+            principled,
+            base_color_output,
+            texture_outputs.light_map,
+        )
+
     if use_vertex_color and vertex_node is not None:
         multiply = nodes.new("ShaderNodeMixRGB")
         multiply.name = "MGS4_Vertex_Color_Multiply"
@@ -1748,6 +1824,7 @@ def _connect_material_presentation(
     material["mgs4_sky_brightness"] = use_sky_brightness
     material["mgs4_cloud_dome_blend"] = use_cloud_dome
     material["mgs4_layer_blend"] = layer_blend
+    material["mgs4_light_map"] = use_light_map
     material["mgs4_diffuse_alpha_enabled"] = texture_outputs.diffuse_alpha
     material["mgs4_diffuse_alpha_mode"] = (
         texture_outputs.diffuse_alpha_mode or "NONE"
