@@ -28,6 +28,8 @@ LAYER_MODES = frozenset({LAYER_MODE_CONSERVATIVE, LAYER_MODE_PREVIEW})
 _ALPHA_CAPABLE_TEXTURE_FORMATS = frozenset(
     {FORMAT_RGBA32, FORMAT_DXT3, FORMAT_DXT5}
 )
+# The game's sky shader multiplies color by 2 ^ (alpha * 7.285127).
+_SKY_BRIGHTNESS_BASE = 2.0**7.285127
 _DIFFUSE_ALPHA_BLENDED = "BLENDED"
 _DIFFUSE_ALPHA_MASKED = "MASKED"
 # Object shaders whose diffuse alpha follows the mesh render state, keyed by
@@ -1085,6 +1087,80 @@ def _material_inferred_detail_decals(
     )
 
 
+def _connect_sky_brightness(
+    material: bpy.types.Material,
+    parent,
+    principled,
+    texture_outputs: _MaterialTextureOutputs,
+    vertex_node: bpy.types.Node,
+    use_vertex_color: bool,
+) -> None:
+    """Emit the brightness that sky alpha adds beyond the texture color.
+
+    Base Color keeps the plain texture color. Raising it above one instead
+    would make light gain energy on every bounce inside the dome.
+    """
+    nodes = material.node_tree.nodes
+    links = material.node_tree.links
+    blend = nodes.new("ShaderNodeMixRGB")
+    blend.name = "MGS4_Sky_Brightness_Blend"
+    blend.label = "Added Brightness by Vertex Alpha"
+    blend.blend_type = "MIX"
+    blend.parent = parent
+    blend.location = (660.0, -420.0)
+    links.new(vertex_node.outputs["Alpha"], blend.inputs[0])
+
+    for index, (name, color) in enumerate(
+        (
+            ("Zenith", texture_outputs.base_color),
+            ("Horizon", texture_outputs.horizon_color),
+        )
+    ):
+        y = -420.0 - index * 200.0
+        factor = nodes.new("ShaderNodeMath")
+        factor.name = f"MGS4_Sky_Brightness_{name}"
+        factor.label = "2 ^ (Alpha x 7.285127)"
+        factor.operation = "POWER"
+        factor.inputs[0].default_value = _SKY_BRIGHTNESS_BASE
+        factor.parent = parent
+        factor.location = (0.0, y)
+        links.new(color.node.outputs["Alpha"], factor.inputs[1])
+
+        excess = nodes.new("ShaderNodeMath")
+        excess.name = f"MGS4_Sky_Brightness_Excess_{name}"
+        excess.label = "Brightness beyond Base Color"
+        excess.operation = "SUBTRACT"
+        excess.inputs[1].default_value = 1.0
+        excess.parent = parent
+        excess.location = (220.0, y)
+        links.new(factor.outputs["Value"], excess.inputs[0])
+
+        scale = nodes.new("ShaderNodeVectorMath")
+        scale.name = f"MGS4_Sky_Brightness_Color_{name}"
+        scale.label = f"{name} Added Brightness"
+        scale.operation = "SCALE"
+        scale.parent = parent
+        scale.location = (440.0, y)
+        links.new(color, scale.inputs[0])
+        links.new(excess.outputs["Value"], scale.inputs["Scale"])
+        links.new(scale.outputs["Vector"], blend.inputs[index + 1])
+
+    emission = blend.outputs["Color"]
+    if use_vertex_color:
+        multiply = nodes.new("ShaderNodeMixRGB")
+        multiply.name = "MGS4_Sky_Brightness_Vertex_Color"
+        multiply.label = "Added Brightness x Vertex Color"
+        multiply.blend_type = "MULTIPLY"
+        multiply.inputs[0].default_value = 1.0
+        multiply.parent = parent
+        multiply.location = (880.0, -420.0)
+        links.new(emission, multiply.inputs[1])
+        links.new(vertex_node.outputs["Color"], multiply.inputs[2])
+        emission = multiply.outputs["Color"]
+    links.new(emission, principled.inputs["Emission Color"])
+    principled.inputs["Emission Strength"].default_value = 1.0
+
+
 def _connect_cloud_dome(
     material: bpy.types.Material,
     parent,
@@ -1192,6 +1268,10 @@ def _connect_material_presentation(
         and texture_outputs.horizon_color is not None
         and vertex_support.alpha
     )
+    # A missing-texture checker is opaque, which would read as full brightness.
+    use_sky_brightness = (
+        use_horizon_blend and texture_outputs.missing_count == 0
+    )
     use_vertex_alpha = (
         (options.use_vertex_alpha or inferred_detail_decal)
         and vertex_support.alpha
@@ -1271,6 +1351,16 @@ def _connect_material_presentation(
         links.new(texture_outputs.horizon_color, blend.inputs[2])
         base_color_output = blend.outputs["Color"]
 
+    if use_sky_brightness and vertex_node is not None:
+        _connect_sky_brightness(
+            material,
+            presentation_frame,
+            principled,
+            texture_outputs,
+            vertex_node,
+            use_vertex_color,
+        )
+
     if use_vertex_color and vertex_node is not None:
         multiply = nodes.new("ShaderNodeMixRGB")
         multiply.name = "MGS4_Vertex_Color_Multiply"
@@ -1318,6 +1408,7 @@ def _connect_material_presentation(
     material["mgs4_vertex_color_enabled"] = use_vertex_color
     material["mgs4_vertex_alpha_enabled"] = use_vertex_alpha
     material["mgs4_sky_horizon_blend"] = use_horizon_blend
+    material["mgs4_sky_brightness"] = use_sky_brightness
     material["mgs4_cloud_dome_blend"] = use_cloud_dome
     material["mgs4_diffuse_alpha_enabled"] = texture_outputs.diffuse_alpha
     material["mgs4_diffuse_alpha_mode"] = (

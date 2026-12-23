@@ -1993,6 +1993,27 @@ with tempfile.TemporaryDirectory() as temporary:
                 mapping = image_node.inputs["Vector"].links[0].from_node
                 uv_node = mapping.inputs["Vector"].links[0].from_node
                 assert uv_node.uv_map == uv_map
+            assert material["mgs4_sky_brightness"]
+            assert sky_principled.inputs["Emission Strength"].default_value == 1
+            tinted = sky_principled.inputs["Emission Color"].links[0].from_node
+            assert tinted.name == "MGS4_Sky_Brightness_Vertex_Color"
+            brightness = tinted.inputs[1].links[0].from_node
+            assert brightness.inputs[0].links[0].from_socket.name == "Alpha"
+            for index, source_link in ((1, zenith), (2, horizon)):
+                scale = brightness.inputs[index].links[0].from_node
+                assert scale.inputs[0].links[0].from_node == (
+                    source_link.from_node
+                )
+                excess = scale.inputs["Scale"].links[0].from_node
+                assert excess.inputs[1].default_value == 1
+                factor = excess.inputs[0].links[0].from_node
+                assert factor.operation == "POWER"
+                assert (
+                    abs(factor.inputs[0].default_value - 2.0**7.285127) < 1e-3
+                )
+                exponent = factor.inputs[1].links[0]
+                assert exponent.from_node == source_link.from_node
+                assert exponent.from_socket.name == "Alpha"
 
     cloud_catalog = GameCatalog(data_root)
     cloud_model = parse_mdn(

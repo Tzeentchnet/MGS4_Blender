@@ -213,8 +213,10 @@ Model, Stage Area, and Mission imports expose three presentation controls:
   only a residue or snow overlay look nearly invisible without their base
   model.
 - Sky domes with flags `0x00100060` mix their overhead sky and horizon
-  panorama by vertex alpha. Cloud domes with flags `0x00100061` layer two
-  cloud textures over the sky with the game's own shader formula.
+  panorama by vertex alpha, and emit the extra sun and sky brightness stored
+  in texture alpha. Lower Emission Strength to dim it. Cloud domes with flags
+  `0x00100061` layer two cloud textures over the sky with the game's own
+  shader formula.
 - Two-texture variant-`0xA5` reflective materials use fractional material
   parameter 2 W as blended opacity and parameter 3 W as roughness. This
   restores translucent glasses, visors, and vehicle windows whose diffuse

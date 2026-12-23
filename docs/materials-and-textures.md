@@ -368,9 +368,17 @@ drives opacity, even with **Vertex Color Alpha** enabled.
 
 The game's sky shader confirms this blend. It also shows that alpha in both
 textures is a brightness exponent: color is multiplied by
-`2 ^ (alpha * 7.285127)`. The importer does not apply this brightness. The
-images are set to Channel Packed so that Blender does not multiply alpha into
-the color, which would turn the sky black.
+`2 ^ (alpha * 7.285127)`, up to 156 times at the sun in `0046DD6F`. The images
+are set to Channel Packed so that Blender does not multiply alpha into the
+color, which would turn the sky black.
+
+Base Color keeps the plain texture color, and the brightness beyond it is
+connected to Emission Color. Base Color values above one would make light gain
+energy on every bounce inside the dome. Reduce the Principled BSDF's Emission
+Strength to dim the effect, or set it to zero to remove it. `00D47011` stores
+about four times the texture brightness across the whole sky and renders almost
+entirely white at default exposure. Lower the scene exposure by about two
+stops, or lower Emission Strength.
 
 ### Cloud domes
 
@@ -515,6 +523,7 @@ unsigned value is required.
 | Material | `mgs4_vertex_color_enabled` | Vertex RGB is connected |
 | Material | `mgs4_vertex_alpha_enabled` | Vertex alpha is connected |
 | Material | `mgs4_cloud_dome_blend` | Two cloud layers are mixed over the sky of a `0x00100061` cloud dome |
+| Material | `mgs4_sky_brightness` | Sky-dome alpha adds brightness through Emission Color |
 | Material | `mgs4_sky_horizon_blend` | Vertex alpha mixes the two textures of a `0x00100060` sky dome |
 | Material | `mgs4_diffuse_alpha_enabled` | Recognized diffuse alpha is connected to opacity |
 | Material | `mgs4_diffuse_alpha_mode` | `BLENDED`, `MASKED`, or `NONE` |
