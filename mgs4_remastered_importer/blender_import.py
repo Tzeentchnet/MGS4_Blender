@@ -66,8 +66,12 @@ _STATELESS_CUTOUT_SIGNATURES = frozenset(
         (0x00000001, 3),
         (0x00000001, 4),
         (0x00100050, 3),
-        (0x00110000, 4),
     }
+)
+# Variants of the environment shaders, which set flag 0x00100000, that build
+# stage surfaces such as railings, gates, and lattices.
+_ENVIRONMENT_SURFACE_SHADERS = frozenset(
+    {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0A, 0x0C}
 )
 _TREE_MASK_MIN_AXIS_RATIO = 0.4
 _TREE_MASK_MIN_TRIANGLES = 512
@@ -518,12 +522,17 @@ def _load_texture_image(
 
 def _has_full_alpha_range(image: bpy.types.Image) -> bool:
     """Tell cutouts from packed gray alpha, which never reaches both ends."""
-    if image.channels != 4 or not image.size[0] or not image.size[1]:
-        return False
-    pixels = np.empty(len(image.pixels), dtype=np.float32)
-    image.pixels.foreach_get(pixels)
-    alpha = pixels[3::4]
-    return bool(alpha.min() <= 0.01 and alpha.max() >= 0.99)
+    cached = image.get("mgs4_full_alpha_range")
+    if cached is not None:
+        return bool(cached)
+    full_range = False
+    if image.channels == 4 and image.size[0] and image.size[1]:
+        pixels = np.empty(len(image.pixels), dtype=np.float32)
+        image.pixels.foreach_get(pixels)
+        alpha = pixels[3::4]
+        full_range = bool(alpha.min() <= 0.01 and alpha.max() >= 0.89)
+    image["mgs4_full_alpha_range"] = full_range
+    return full_range
 
 
 def _missing_texture_image(
@@ -605,7 +614,7 @@ def _new_texture_nodes(
     inferred_variant_50_vegetation: bool,
     inferred_hair_mask: bool,
     object_alpha_mode: str | None,
-    stateless_cutout: bool,
+    cutout_candidate: bool,
 ) -> _MaterialTextureOutputs:
     nodes = material.node_tree.nodes
     links = material.node_tree.links
@@ -720,7 +729,7 @@ def _new_texture_nodes(
             )
             if (
                 diffuse_alpha_mode is None
-                and stateless_cutout
+                and cutout_candidate
                 and not missing
                 and texture_source.format in _ALPHA_CAPABLE_TEXTURE_FORMATS
                 and _has_full_alpha_range(image)
@@ -873,20 +882,34 @@ def _material_alpha_render_states(
     return tuple(states)
 
 
-def _material_stateless_cutouts(model: MdnModel) -> tuple[bool, ...]:
-    """Match cutout materials whose meshes carry neither alpha state bit."""
-    candidates = [
-        (material.flags & ~0x00001000, material.texture_count)
-        in _STATELESS_CUTOUT_SIGNATURES
-        for material in model.materials
-    ]
+def _is_environment_surface(material: MdnMaterial) -> bool:
+    return (
+        material.flags & 0xFFF00000 == 0x00100000
+        and material.flags & 0xFF in _ENVIRONMENT_SURFACE_SHADERS
+    )
+
+
+def _material_cutout_candidates(model: MdnModel) -> tuple[bool, ...]:
+    """Match materials that are cut out if their alpha has the full range.
+
+    Environment surfaces qualify unless every user mesh is blended. The other
+    signatures qualify only while no user mesh carries an alpha state bit.
+    """
+    mesh_flags: list[set[int]] = [set() for _material in model.materials]
     for geometry in model.meshes:
-        if not geometry.info.flags & 0x00001010:
-            continue
         for material_index in set(geometry.triangle_materials):
-            if 0 <= material_index < len(candidates):
-                candidates[material_index] = False
-    return tuple(candidates)
+            if 0 <= material_index < len(mesh_flags):
+                mesh_flags[material_index].add(geometry.info.flags)
+    return tuple(
+        any(not flags & 0x00000010 for flags in users)
+        if _is_environment_surface(material)
+        else (
+            (material.flags & ~0x00001000, material.texture_count)
+            in _STATELESS_CUTOUT_SIGNATURES
+            and not any(flags & 0x00001010 for flags in users)
+        )
+        for material, users in zip(model.materials, mesh_flags)
+    )
 
 
 def _uses_object_alpha(material: MdnMaterial) -> bool:
@@ -1504,7 +1527,7 @@ def _build_materials(
         render_families,
         vertex_color_support,
     )
-    stateless_cutouts = _material_stateless_cutouts(model)
+    cutout_candidates = _material_cutout_candidates(model)
     for material_index, source in enumerate(model.materials):
         variant_50_color_presentation = (
             _uses_variant_50_color_presentation(source)
@@ -1614,9 +1637,11 @@ def _build_materials(
                 inferred_variant_50_vegetation[material_index],
                 inferred_hair_masks[material_index],
                 object_alpha_modes[material_index],
-                stateless_cutouts[material_index],
+                cutout_candidates[material_index],
             )
         material["mgs4_inferred_cutout"] = texture_outputs.inferred_cutout
+        if texture_outputs.inferred_cutout:
+            material["mgs4_diffuse_alpha_suppressed"] = False
         if variant_a5_translucency is not None:
             opacity_node = nodes.new("ShaderNodeValue")
             opacity_node.name = "MGS4_Variant_A5_Opacity"

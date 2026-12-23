@@ -721,7 +721,7 @@ with tempfile.TemporaryDirectory() as temporary:
     opaque_alpha_import = import_mdn_model(
         bpy.context,
         reduced_opaque_alpha_model,
-        name="MGS4_OPAQUE_PACKED_ALPHA",
+        name="MGS4_ATLAS_CUTOUT",
         resolver=resolver,
     )
     assert not opaque_alpha_import.warnings
@@ -733,16 +733,21 @@ with tempfile.TemporaryDirectory() as temporary:
     assert len(opaque_alpha_materials) == 1
     opaque_alpha_material = opaque_alpha_materials[0]
     assert not opaque_alpha_material["mgs4_alpha_render_state"]
-    assert opaque_alpha_material["mgs4_diffuse_alpha_suppressed"]
-    assert not opaque_alpha_material["mgs4_diffuse_alpha_enabled"]
-    assert opaque_alpha_material["mgs4_diffuse_alpha_mode"] == "NONE"
+    # The atlas holds a small pipe cutout that this wall does not sample. A
+    # mask keeps the wall solid, while blending would cause sorting errors.
+    assert not opaque_alpha_material["mgs4_diffuse_alpha_suppressed"]
+    assert opaque_alpha_material["mgs4_inferred_cutout"]
+    assert opaque_alpha_material["mgs4_diffuse_alpha_mode"] == "MASKED"
+    assert opaque_alpha_material.surface_render_method == "DITHERED"
     opaque_alpha_principled = next(
         node
         for node in opaque_alpha_material.node_tree.nodes
         if node.bl_idname == "ShaderNodeBsdfPrincipled"
     )
     assert opaque_alpha_principled.inputs["Alpha"].default_value == 1.0
-    assert not opaque_alpha_principled.inputs["Alpha"].is_linked
+    assert opaque_alpha_principled.inputs["Alpha"].links[0].from_node.get(
+        "mgs4_texture_hash"
+    ) == 0x000D1C01
 
     handprint_model = parse_mdn(
         (
@@ -2020,7 +2025,7 @@ with tempfile.TemporaryDirectory() as temporary:
                 assert exponent.from_node == source_link.from_node
                 assert exponent.from_socket.name == "Alpha"
 
-    # Alpha cuts these materials out although their meshes have no alpha state.
+    # Alpha cuts these materials out, mostly on meshes without an alpha state.
     # Material 002765EB on the last model samples packed gray alpha and has to
     # stay opaque.
     cutout_catalog = GameCatalog(data_root)
@@ -2041,6 +2046,24 @@ with tempfile.TemporaryDirectory() as temporary:
                 (0x00000001, 0x002765EB): "NONE",
             },
         ),
+        # Stair railings, gas tank lattices, and a sign whose material is also
+        # used by a blended mesh. The next model has packed cloud alpha.
+        (
+            "/00f56c0c.mdn",
+            {
+                (0x00120000, 0x00EF12AC): "MASKED",
+                (0x00120000, 0x00E255D6): "MASKED",
+            },
+        ),
+        (
+            "/00be909e.mdn",
+            {
+                (0x00120000, 0x001D5EF5): "MASKED",
+                (0x00120000, 0x00D8B8CF): "MASKED",
+            },
+        ),
+        ("/000cda13.mdn", {(0x00100000, 0x00303915): "MASKED"}),
+        ("/00024d31.mdn", {(0x00110000, 0x00CDDA7E): "NONE"}),
     ):
         cutout_asset = next(
             asset
@@ -2059,7 +2082,7 @@ with tempfile.TemporaryDirectory() as temporary:
         for mesh_object in cutout_import.objects:
             if (
                 mesh_object.type != "MESH"
-                or mesh_object["mgs4_flags"] & 0x00001010
+                or mesh_object["mgs4_flags"] & 0x00000010
             ):
                 continue
             for polygon in mesh_object.data.polygons:

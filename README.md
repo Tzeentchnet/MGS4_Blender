@@ -188,10 +188,9 @@ Model, Stage Area, and Mission imports expose three presentation controls:
   slot 0 as an unconnected secondary-color node. This covers the handprint
   and signature surfaces in `00B267E5` without showing the control parameter
   as a red viewport material.
-- Generic two-texture diffuse alpha on render-family `0x10` additionally
-  requires mesh render-state bit `0x00001000`. Opaque architectural surfaces
-  that store auxiliary data in diffuse alpha therefore remain opaque, while
-  verified grass-card meshes retain their dithered masks.
+- Generic two-texture diffuse alpha on render-family `0x10` is never blended.
+  Grass-card meshes with render-state bit `0x00001000` use dithered masks, and
+  other surfaces follow the cutout rule below.
 - Spatial render-family `0x80` card clusters using the verified three-texture
   variant-`0x50` signature also receive dithered diffuse-alpha masks. Thin
   planar effects with the same flags remain opaque.
@@ -199,9 +198,9 @@ Model, Stage Area, and Mission imports expose three presentation controls:
   `0x00100010` signature receives a dithered diffuse-alpha branch mask.
   Lower-density grime, drip, and smear geometry with the same material flags
   remains blended.
-- Leaves, petals, nets, barbed wire, and wall pipes on meshes without an alpha
-  state receive dithered masks when their diffuse alpha runs from fully
-  transparent to fully opaque. Packed gray alpha leaves them opaque.
+- Railings, lattices, fences, ladders, leaves, nets, and similar cutouts
+  receive dithered masks when their diffuse alpha runs from fully transparent
+  to fully opaque. Packed gray alpha leaves them opaque.
 - Character hair and fur use dithered diffuse-alpha masks for verified
   family-`0x05` variant-`0xA3` materials and state-qualified variant-`0x03`
   materials.

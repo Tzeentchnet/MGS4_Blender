@@ -251,10 +251,9 @@ non-metallic.
   transparent. Materials used exclusively by mesh render-family `0x10`
   additionally require render-state bit `0x00001000` on at least one user
   mesh. Matching materials use dithered masks with transparency overlap
-  enabled for grass and similar cards. Without that mesh state, diffuse alpha
-  is treated as auxiliary packed data and the material remains opaque, as for
-  `MGS4_MAT_00F9864C` on `s01a33a_Mesh_045`. Other render families retain
-  blended rendering with transparency overlap disabled.
+  enabled for grass and similar cards. Without that mesh state, the material
+  is never blended and follows the environment cutout rule below. Other render
+  families retain blended rendering with transparency overlap disabled.
 - Single-texture materials with exact flags `0x00100010` use alpha-capable
   diffuse sources as blended opacity by default. This signature covers grime,
   drip, and smear decals such as `MGS4_MAT_001E4C5B`; DXT1 variants remain
@@ -306,13 +305,20 @@ non-metallic.
   signature selects plant clusters such as `0078B3B0` and `0078B3F0` while
   excluding thin planar effects with the same material flags. Alpha-capable
   diffuse sources use dithered masks with transparency overlap enabled.
-- Some cutouts sit on meshes that carry neither render-state bit
+- Environment surfaces use a dithered mask when the diffuse alpha runs the full
+  range from transparent to opaque and at least one user mesh lacks
+  render-state bit `0x00000010`. They have flag `0x00100000`, optional bits
+  `0x00010000` and `0x00020000`, and variant `0x00` to `0x07`, `0x0A`, or
+  `0x0C`. This covers the railings of `00F56C0C`, the lattices of gas tank
+  `00BE909E`, ladders, gates, chain-link fences, and shop signs. Many textures
+  are atlases, so a material can be masked although its faces sample only
+  opaque texels, as for `MGS4_MAT_00F9864C` on `s01a33a_Mesh_045`. Materials used only by blended
+  meshes, such as decals and window glass, are not covered by this rule.
+- Some other cutouts sit on meshes that carry neither render-state bit
   `0x00001000` nor `0x00000010`. Variant `0x01` materials with three or four
-  textures, three-texture `0x00100050` materials, and four-texture
-  `0x00110000` materials then use a dithered mask when the diffuse alpha runs
-  the full range from transparent to opaque. This covers the branches of trees
-  `00873CB3` and `00E5B2EE`, the wall pipes and window ledge of `0085FF3C`,
-  petals, nets, and barbed wire. Alpha that never reaches both ends, such as
+  textures and three-texture `0x00100050` materials then use the same
+  full-range test. This covers the branches of trees `00873CB3` and
+  `00E5B2EE`, the wall pipes of `0085FF3C`, petals, nets, and barbed wire. Alpha that never reaches both ends, such as
   the gray alpha of texture `000991A3` on `0093E7B3`, is packed data and leaves
   the material opaque.
 - Three-texture variant `0xA3` materials used exclusively by render-family
@@ -541,11 +547,11 @@ unsigned value is required.
 | Material | `mgs4_diffuse_alpha_enabled` | Recognized diffuse alpha is connected to opacity |
 | Material | `mgs4_diffuse_alpha_mode` | `BLENDED`, `MASKED`, or `NONE` |
 | Material | `mgs4_alpha_render_state` | At least one user mesh carries render-state bit `0x00001000` |
-| Material | `mgs4_diffuse_alpha_suppressed` | Family-`0x10` packed diffuse alpha was kept opaque because the render-state bit is absent |
+| Material | `mgs4_diffuse_alpha_suppressed` | Family-`0x10` diffuse alpha was kept opaque because the render-state bit is absent and no cutout was found |
 | Material | `mgs4_inferred_tree_mask` | Exact variant-`0x10` dense spatial-tree signature matched |
 | Material | `mgs4_inferred_variant_50_vegetation` | Exact variant-`0x50` spatial-card vegetation signature matched |
 | Material | `mgs4_inferred_hair_mask` | Variant-`0xA3` or qualified variant-`0x03` character hair-mask signature matched |
-| Material | `mgs4_inferred_cutout` | Full-range diffuse alpha masks a material whose meshes carry no alpha state |
+| Material | `mgs4_inferred_cutout` | The material is masked because its diffuse alpha runs from transparent to opaque |
 | Material | `mgs4_object_alpha_mode` | Object-shader alpha mode of the user meshes: `NONE`, `MASKED`, or `BLENDED` |
 | Material | `mgs4_variant_50_color_presentation` | Exact variant-`0x50` slot-2 color presentation is active |
 | Material | `mgs4_variant_a5_translucency` | Fractional variant-`0xA5` material-parameter opacity is active |
@@ -558,6 +564,7 @@ unsigned value is required.
 | Material | `mgs4_missing_texture_count` | Number of unresolved texture slots |
 | Image | `mgs4_texture_hash` | Source texture hash |
 | Image | `mgs4_interpretation` | `COLOR` or `DATA` |
+| Image | `mgs4_full_alpha_range` | Cached cutout test: alpha runs from transparent to opaque |
 | Image | `mgs4_missing_texture` | Generated missing-texture checker |
 | Image Texture node | `mgs4_texture_hash` | Referenced texture hash |
 | Image Texture node | `mgs4_texture_flags` | MDN texture flags |
