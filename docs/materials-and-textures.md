@@ -286,13 +286,20 @@ non-metallic.
   parameter meaning is inferred from its values across all uses. The
   environment node
   remains available but unconnected until its reflection mapping is known.
-- Two- or three-texture materials with flags `0x00120000` or `0x00120002`
-  are inferred as terrain-detail decals when all of their mesh users belong
-  to render-family `0x15` and their geometry contains a vertex-alpha boundary
-  fade. These materials use blended rendering with transparency overlap
-  disabled. Vertex alpha is connected automatically even when the general
+- Environment surfaces on meshes with render-state bit `0x00000010` are
+  blended by diffuse alpha. This covers window and lantern glass, cracks,
+  signs, plaster patches, snow, and grime. Other meshes that share the material
+  receive their own copy of it, which is never blended on render-family
+  `0x10`. The rule for environment surfaces below lists their flags.
+- Blended environment surfaces on render-family `0x15` are decals, and vertex
+  alpha below one fades them out. Across the PC release it falls to zero along
+  their outer edges and rarely inside. It is connected even when the general
   **Vertex Color Alpha** option is off. An alpha-capable diffuse texture is
-  multiplied by vertex alpha; DXT1 materials use vertex alpha alone.
+  multiplied by vertex alpha; DXT1 materials use vertex alpha alone. Layered
+  variants other than `0x00` with flag `0x00010000` are excluded because solid
+  meshes use their vertex alpha to mix layers. They blend by diffuse alpha
+  only, so their DXT1 decals stay opaque.
+- Decals can be very faint. The sand on `0083FC48` averages 12% opacity.
 - Single-texture variant `0x30` and two-texture variant `0x31` materials with
   an alpha-capable source use the diffuse image alpha as a vegetation-card
   mask. They use Blender's dithered
@@ -312,8 +319,7 @@ non-metallic.
   `0x0C`. This covers the railings of `00F56C0C`, the lattices of gas tank
   `00BE909E`, ladders, gates, chain-link fences, and shop signs. Many textures
   are atlases, so a material can be masked although its faces sample only
-  opaque texels, as for `MGS4_MAT_00F9864C` on `s01a33a_Mesh_045`. Materials used only by blended
-  meshes, such as decals and window glass, are not covered by this rule.
+  opaque texels, as for `MGS4_MAT_00F9864C` on `s01a33a_Mesh_045`.
 - Some other cutouts sit on meshes that carry neither render-state bit
   `0x00001000` nor `0x00000010`. Variant `0x01` materials with three or four
   textures and three-texture `0x00100050` materials then use the same
@@ -538,7 +544,7 @@ unsigned value is required.
 | Material | `mgs4_layer_mode` | Conservative or first-layer presentation |
 | Material | `mgs4_vertex_color_available` | All users have meaningful vertex RGB |
 | Material | `mgs4_vertex_alpha_available` | All users have meaningful vertex alpha |
-| Material | `mgs4_inferred_detail_decal` | Material matched the detail-decal usage signature |
+| Material | `mgs4_inferred_detail_decal` | Decal whose vertex alpha fades it out |
 | Material | `mgs4_vertex_color_enabled` | Vertex RGB is connected |
 | Material | `mgs4_vertex_alpha_enabled` | Vertex alpha is connected |
 | Material | `mgs4_cloud_dome_blend` | Two cloud layers are mixed over the sky of a `0x00100061` cloud dome |
@@ -552,7 +558,7 @@ unsigned value is required.
 | Material | `mgs4_inferred_variant_50_vegetation` | Exact variant-`0x50` spatial-card vegetation signature matched |
 | Material | `mgs4_inferred_hair_mask` | Variant-`0xA3` or qualified variant-`0x03` character hair-mask signature matched |
 | Material | `mgs4_inferred_cutout` | The material is masked because its diffuse alpha runs from transparent to opaque |
-| Material | `mgs4_object_alpha_mode` | Object-shader alpha mode of the user meshes: `NONE`, `MASKED`, or `BLENDED` |
+| Material | `mgs4_object_alpha_mode` | Alpha mode of the user meshes, for object shaders and environment surfaces: `NONE`, `MASKED`, or `BLENDED`. Environment cutouts report `NONE` here |
 | Material | `mgs4_variant_50_color_presentation` | Exact variant-`0x50` slot-2 color presentation is active |
 | Material | `mgs4_variant_a5_translucency` | Fractional variant-`0xA5` material-parameter opacity is active |
 | Material | `mgs4_variant_a5_opacity` | Constant opacity read from variant-`0xA5` parameter 2 W |

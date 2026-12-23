@@ -198,6 +198,8 @@ Model, Stage Area, and Mission imports expose three presentation controls:
   `0x00100010` signature receives a dithered diffuse-alpha branch mask.
   Lower-density grime, drip, and smear geometry with the same material flags
   remains blended.
+- Environment glass, signs, snow, plaster, and grime decals are blended when
+  their mesh asks for it. Vertex alpha fades decals out toward their edges.
 - Railings, lattices, fences, ladders, leaves, nets, and similar cutouts
   receive dithered masks when their diffuse alpha runs from fully transparent
   to fully opaque. Packed gray alpha leaves them opaque.

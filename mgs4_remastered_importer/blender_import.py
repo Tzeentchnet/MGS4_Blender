@@ -126,6 +126,7 @@ class _MaterialVertexColorSupport:
     rgb: bool
     alpha: bool
     alpha_fade: bool
+    alpha_partial: bool = False
 
 
 def _game_vector(
@@ -615,6 +616,7 @@ def _new_texture_nodes(
     inferred_hair_mask: bool,
     object_alpha_mode: str | None,
     cutout_candidate: bool,
+    solid_surface: bool,
 ) -> _MaterialTextureOutputs:
     nodes = material.node_tree.nodes
     links = material.node_tree.links
@@ -727,6 +729,8 @@ def _new_texture_nodes(
                     object_alpha_mode=object_alpha_mode,
                 )
             )
+            if solid_surface and diffuse_alpha_mode == _DIFFUSE_ALPHA_BLENDED:
+                diffuse_alpha_mode = None
             if (
                 diffuse_alpha_mode is None
                 and cutout_candidate
@@ -843,6 +847,9 @@ def _material_vertex_color_support(
                         > 1e-6
                         for triangle in triangles
                     ),
+                    alpha_partial=any(
+                        color[3] < 0.999 for color in color_values
+                    ),
                 )
             usage[material_index].append(support)
     return tuple(
@@ -852,6 +859,7 @@ def _material_vertex_color_support(
             alpha_fade=bool(values) and any(
                 value.alpha_fade for value in values
             ),
+            alpha_partial=any(value.alpha_partial for value in values),
         )
         for values in usage
     )
@@ -920,6 +928,9 @@ def _uses_object_alpha(material: MdnMaterial) -> bool:
 
 
 def _mesh_alpha_mode(material: MdnMaterial, mesh_flags: int) -> str | None:
+    if _is_environment_surface(material):
+        # Other meshes are solid, or cut out if the texture is a cutout.
+        return _DIFFUSE_ALPHA_BLENDED if mesh_flags & 0x00000010 else None
     # Hair cards stay masked, which avoids sorting errors. Variant 0xA3 is
     # always hair on this family, even without the alpha state.
     shader = material.flags & 0xFF
@@ -954,7 +965,7 @@ def _is_helper_mesh(model: MdnModel, geometry) -> bool:
 def _split_object_alpha_materials(
     model: MdnModel,
 ) -> tuple[MdnModel, tuple[str | None, ...]]:
-    """Resolve object-shader alpha modes, which the game stores per mesh.
+    """Resolve the alpha modes that the game stores per mesh.
 
     One material can be opaque, masked, and blended on different meshes, so
     each additional mode in use receives its own copy of the material.
@@ -968,7 +979,10 @@ def _split_object_alpha_materials(
         for material_index in sorted(set(geometry.triangle_materials)):
             if not (
                 0 <= material_index < len(model.materials)
-                and _uses_object_alpha(model.materials[material_index])
+                and (
+                    _uses_object_alpha(model.materials[material_index])
+                    or _is_environment_surface(model.materials[material_index])
+                )
             ):
                 continue
             mode = _mesh_alpha_mode(
@@ -1145,12 +1159,28 @@ def _material_inferred_detail_decals(
     model: MdnModel,
     render_families: tuple[frozenset[int], ...],
     vertex_support: tuple[_MaterialVertexColorSupport, ...],
+    mesh_alpha_modes: tuple[str | None, ...],
 ) -> tuple[bool, ...]:
+    """Match decals whose vertex alpha fades them out toward their edges."""
     return tuple(
-        (material.flags, material.texture_count) in _DETAIL_DECAL_SIGNATURES
-        and render_families[material_index] == frozenset({0x15})
+        render_families[material_index] == frozenset({0x15})
         and vertex_support[material_index].alpha
-        and vertex_support[material_index].alpha_fade
+        and (
+            (
+                (material.flags, material.texture_count)
+                in _DETAIL_DECAL_SIGNATURES
+                and vertex_support[material_index].alpha_fade
+            )
+            or (
+                mesh_alpha_modes[material_index] == _DIFFUSE_ALPHA_BLENDED
+                and vertex_support[material_index].alpha_partial
+                and _is_environment_surface(material)
+                # Layered variants with this bit mix layers by vertex alpha.
+                and not (
+                    material.flags & 0x00010000 and material.flags & 0xFF
+                )
+            )
+        )
         for material_index, material in enumerate(model.materials)
     )
 
@@ -1526,6 +1556,7 @@ def _build_materials(
         model,
         render_families,
         vertex_color_support,
+        object_alpha_modes,
     )
     cutout_candidates = _material_cutout_candidates(model)
     for material_index, source in enumerate(model.materials):
@@ -1638,6 +1669,11 @@ def _build_materials(
                 inferred_hair_masks[material_index],
                 object_alpha_modes[material_index],
                 cutout_candidates[material_index],
+                # Family 0x10 holds walls and floors. Only meshes with the
+                # blend state may be blended there.
+                _is_environment_surface(source)
+                and 0x10 in render_families[material_index]
+                and object_alpha_modes[material_index] is None,
             )
         material["mgs4_inferred_cutout"] = texture_outputs.inferred_cutout
         if texture_outputs.inferred_cutout:

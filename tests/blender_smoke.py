@@ -2105,6 +2105,59 @@ with tempfile.TemporaryDirectory() as temporary:
             )
             assert key[1] is None or found_modes[key] == {expected_mode}
 
+    # Environment decals and glass blend per mesh. Entries hold the diffuse
+    # alpha mode and whether vertex alpha fades the surface out.
+    for path_suffix, expected_blends in (
+        ("/00da7e2b.mdn", {0x00D04B45: ("BLENDED", False)}),
+        ("/00863390.mdn", {0x000329E7: ("BLENDED", False)}),
+        ("/000cda13.mdn", {0x00303915: ("BLENDED", False)}),
+        ("/00d43c7f.mdn", {0x005A32A2: ("BLENDED", True)}),
+        # DXT1 decals fade by vertex alpha alone.
+        ("/00f52c77.mdn", {0x006DF0EE: ("NONE", True)}),
+        # Layered variants with flag 0x00010000 mix layers by vertex alpha.
+        ("/00230750.mdn", {0x00C27C89: ("NONE", False)}),
+    ):
+        blend_asset = next(
+            asset
+            for asset in cutout_catalog.assets
+            if asset.virtual_path.endswith(path_suffix)
+        )
+        blend_import = import_mdn_model(
+            bpy.context,
+            parse_mdn(cutout_catalog.read(blend_asset)),
+            name=f"MGS4_BLEND_{blend_asset.virtual_path[-12:-4]}",
+            resolver=resolver,
+        )
+        assert not blend_import.warnings
+        blend_materials = {
+            material["mgs4_name_hash"] & 0xFFFFFFFF: material
+            for mesh_object in blend_import.objects
+            if mesh_object.type == "MESH"
+            and mesh_object["mgs4_flags"] & 0x00000010
+            for material in (
+                mesh_object.data.materials[polygon.material_index]
+                for polygon in mesh_object.data.polygons
+            )
+        }
+        assert blend_materials
+        for name_hash, (expected_mode, expected_fade) in (
+            expected_blends.items()
+        ):
+            material = blend_materials[name_hash]
+            assert material["mgs4_diffuse_alpha_mode"] == expected_mode, (
+                path_suffix
+            )
+            assert material["mgs4_inferred_detail_decal"] == expected_fade
+            assert material["mgs4_vertex_alpha_enabled"] == expected_fade
+            blended = expected_mode == "BLENDED" or expected_fade
+            assert (material.surface_render_method == "BLENDED") == blended
+            principled = next(
+                node
+                for node in material.node_tree.nodes
+                if node.bl_idname == "ShaderNodeBsdfPrincipled"
+            )
+            assert principled.inputs["Alpha"].is_linked == blended
+
     cloud_catalog = GameCatalog(data_root)
     cloud_model = parse_mdn(
         cloud_catalog.read(
