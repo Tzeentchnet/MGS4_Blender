@@ -517,9 +517,7 @@ with tempfile.TemporaryDirectory() as temporary:
         assert imported_material["mgs4_diffuse_alpha_enabled"]
         assert imported_material["mgs4_diffuse_alpha_mode"] == alpha_mode
         assert imported_material["mgs4_inferred_hair_mask"] == hair_mask
-        assert imported_material[
-            "mgs4_inferred_scripted_overlay"
-        ] == (not hair_mask)
+        assert imported_material["mgs4_object_alpha_mode"] == alpha_mode
         assert imported_material.surface_render_method == (
             "DITHERED" if hair_mask else "BLENDED"
         )

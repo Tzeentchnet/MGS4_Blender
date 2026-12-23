@@ -201,17 +201,19 @@ Model, Stage Area, and Mission imports expose three presentation controls:
   remains blended.
 - Character hair and fur use dithered diffuse-alpha masks for verified
   family-`0x05` variant-`0xA3` materials and state-qualified variant-`0x03`
-  materials. State-qualified family-`0x05` variant-`0x60` materials use
-  blended diffuse alpha for scripted blood and damage overlays.
+  materials.
 - One-texture variants `0xE0` and `0xE1` use blended diffuse alpha whenever
   their source format carries alpha. Variant `0xE1` additionally applies
   material parameter 0 RGB as a color tint, restoring lights and effects such
   as those on `cwr_hel_def`.
 - Object shaders without environment-layer flags follow each mesh's render
-  state: opaque, masked, or blended. This covers vehicle emblems, motorcycle
-  brake discs, visors, and fur. A material used in several modes is imported
-  once per mode. Models that hold only a residue or snow overlay look nearly
-  invisible without their base model.
+  state: opaque, masked, or blended. This covers vehicle emblems and windows,
+  lamp lenses, motorcycle brake discs, visors, fur, and blood overlays. A
+  material used in several modes is imported once per mode. Models that hold
+  only a residue or snow overlay look nearly invisible without their base
+  model.
+- Sky domes with flags `0x00100060` mix their overhead sky and horizon
+  panorama by vertex alpha.
 - Two-texture variant-`0xA5` reflective materials use fractional material
   parameter 2 W as blended opacity and parameter 3 W as roughness. This
   restores translucent glasses, visors, and vehicle windows whose diffuse

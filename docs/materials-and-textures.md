@@ -148,7 +148,7 @@ Specular is omitted when bit 17 is set or for variants `0x05`, `0xA5`,
 | `0x50` | `specular_gradient` |
 | `0x51` | `specular_gradient` |
 | `0x52` | `specular_gradient`, `environment` |
-| `0x60` | `specular_gradient`, `incidence` |
+| `0x60` | `specular_gradient`, `environment` |
 | `0x61` | `specular_gradient`, `incidence` |
 | `0xA0` | `unknown`, `unknown`, `unknown` |
 | `0xA2` | `environment` |
@@ -172,6 +172,13 @@ signature occurs 15 times, covering five distinct texture sets; all five put
 the complete presentation color in slot 2. This includes the handprint and
 signature materials in `00B267E5`.
 
+Two-texture `0x00100060` materials are sky domes with slots `diffuse` and
+`horizon`; see [Sky domes](#sky-domes).
+
+Slot 4 of variant `0x60` is an environment map. Texture index flag value `0x3`
+marks environment images: no `diffuse` texture carries it, while all 135
+five-texture `0x60` materials carry it in slot 4.
+
 The three-texture `0x00100050` material on `00E1A168` (`shot_shell_cm`) uses
 the ordinary `diffuse`, `normal`, `specular` order instead. Its diffuse
 `00EEDCEF` is opaque DXT1 and contains the dark red and black shell colors;
@@ -193,6 +200,10 @@ clamped to Blender's zero-to-one range.
 The exact variant-`0x50` signature described above treats parameter zero as
 shader-specific control data instead. Its neutral fallback avoids presenting
 the `(3, 0, 0, 1)` control value as a red Blender material color.
+
+All 135 five-texture `0x00000060` materials store `(N, 0, 0, 1)` or
+`(N, 0, 0, -1)` in parameter zero, with `N` from 1 to 512. This is also control
+data and uses the same neutral fallback.
 
 Principled Alpha remains `1.0` unless an `opacity` texture role, a recognized
 diffuse-alpha material, or enabled vertex alpha supplies an opacity link. The
@@ -216,9 +227,9 @@ non-metallic.
 - Every resolved texture receives an Image Texture, UV Map, and Mapping node.
 - MDN scale and offset values drive the Mapping node. Every model in the PC
   release stores the identity transform, so other values are untested.
-- `diffuse`, `layer`, `environment`, `opacity`, and `secondary_color` roles use
-  sRGB Images. Normal, specular, incidence, gradient, and unknown roles
-  use Non-Color Images.
+- `diffuse`, `layer`, `environment`, `horizon`, `opacity`, and
+  `secondary_color` roles use sRGB Images. Normal, specular, incidence,
+  gradient, and unknown roles use Non-Color Images.
 - Blender Images are keyed by region, texture hash, dimensions, and
   `COLOR`/`DATA` interpretation. If one game texture hash is used in both
   classes, the importer deliberately creates separate Image datablocks so
@@ -298,15 +309,9 @@ non-metallic.
   low-range chest-hair alpha in `MGS4_MAT_009FDFB9` on
   `00846B09_Mesh_012` without changing the many opaque variant-`0x03`
   materials.
-- Five-texture variant `0x60` materials exclusive to render-family `0x05`
-  with render-state bit `0x00001000` use alpha-capable diffuse sources as
-  blended scripted-overlay opacity. This covers the graded blood textures on
-  `00846B09_Mesh_009`, its paired mesh 10, and `00846B09_Mesh_022`.
-  Transparency overlap is disabled for these overlays, and DXT1 counterparts
-  remain opaque.
 - Object shaders `0x01`, `0x02`, `0x03`, `0x04`, `0x06`, `0x10`, `0x13`,
-  `0x32`, `0x41`, `0x50`, `0x51`, `0x52`, `0x61`, `0xA0`, `0xA3`, and `0xAB`,
-  with or without flag `0x00001000` and no other high flags, take their
+  `0x32`, `0x41`, `0x50`, `0x51`, `0x52`, `0x60`, `0x61`, `0xA0`, `0xA3`, and
+  `0xAB`, with or without flag `0x00001000` and no other high flags, take their
   diffuse-alpha mode from the mesh. Render-state bit `0x00000010` selects
   blending, with or without bit `0x00001000`; bit `0x00001000` alone selects a
   dithered mask. This covers the emblems of `humv_car_def_g` (`0091D1F0`), the
@@ -314,6 +319,11 @@ non-metallic.
   fur cards on `cuy_def` (`00C136B7`). Meshes with neither bit stay opaque
   even when they share the material and overlap transparent texels, so a
   material used in several modes is imported as one Blender material per mode.
+- Five-texture variant `0x60` covers glass, lamp lenses, gems, and blood or
+  liquid overlays. In all 194 mesh uses, bit `0x00000010` is set exactly when
+  the mesh samples transparent texels. Examples are the windows of `00403C1A`,
+  the lamps of `00386203`, the beads and gems of `0039317E`, the puddle
+  `00069E19`, and the blood on `00846B09_Mesh_009`.
 - Hair cards using `0x03` or `0xA3` on family-`0x05` meshes stay masked to
   avoid sorting errors, including when an opaque mesh shares their material.
 - Some models contain only such an overlay and look nearly invisible on their
@@ -343,6 +353,19 @@ non-metallic.
   inspection or manual node work.
 - An outer frame identifies the complete material flags and shader variant.
   Nested slot frames identify role, slot, hash, and missing state.
+
+### Sky domes
+
+The six models with two-texture `0x00100060` materials are sky domes, such
+as `003176FC` (`s00a10l`) and `00D47011` (`s30a00l`). Slot 0 is the sky seen
+from below, projected through `UV0`. Slot 1 is a horizon panorama on `UV1`.
+Vertex alpha is highest near the horizon and zero at the zenith, so the
+importer uses it to mix from slot 0 to slot 1 before Base Color. It never
+drives opacity, even with **Vertex Color Alpha** enabled.
+
+Alpha in both textures is mostly near zero and its purpose is unknown. The
+images are set to Channel Packed so that Blender does not multiply this alpha
+into the color, which would turn the sky black.
 
 ### Missing textures
 
@@ -465,6 +488,7 @@ unsigned value is required.
 | Material | `mgs4_inferred_detail_decal` | Material matched the detail-decal usage signature |
 | Material | `mgs4_vertex_color_enabled` | Vertex RGB is connected |
 | Material | `mgs4_vertex_alpha_enabled` | Vertex alpha is connected |
+| Material | `mgs4_sky_horizon_blend` | Vertex alpha mixes the two textures of a `0x00100060` sky dome |
 | Material | `mgs4_diffuse_alpha_enabled` | Recognized diffuse alpha is connected to opacity |
 | Material | `mgs4_diffuse_alpha_mode` | `BLENDED`, `MASKED`, or `NONE` |
 | Material | `mgs4_alpha_render_state` | At least one user mesh carries render-state bit `0x00001000` |
@@ -472,7 +496,6 @@ unsigned value is required.
 | Material | `mgs4_inferred_tree_mask` | Exact variant-`0x10` dense spatial-tree signature matched |
 | Material | `mgs4_inferred_variant_50_vegetation` | Exact variant-`0x50` spatial-card vegetation signature matched |
 | Material | `mgs4_inferred_hair_mask` | Variant-`0xA3` or qualified variant-`0x03` character hair-mask signature matched |
-| Material | `mgs4_inferred_scripted_overlay` | Qualified variant-`0x60` scripted overlay uses blended diffuse alpha |
 | Material | `mgs4_object_alpha_mode` | Object-shader alpha mode of the user meshes: `NONE`, `MASKED`, or `BLENDED` |
 | Material | `mgs4_variant_50_color_presentation` | Exact variant-`0x50` slot-2 color presentation is active |
 | Material | `mgs4_variant_a5_translucency` | Fractional variant-`0xA5` material-parameter opacity is active |

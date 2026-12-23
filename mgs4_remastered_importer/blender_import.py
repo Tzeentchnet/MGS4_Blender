@@ -45,6 +45,7 @@ _OBJECT_ALPHA_TEXTURE_COUNTS = {
     0x50: (4,),
     0x51: (4,),
     0x52: (5,),
+    0x60: (5,),
     0x61: (5,),
     0xA0: (4, 6),
     0xA3: (2, 3),
@@ -94,6 +95,7 @@ class MotionImportResult:
 @dataclass(slots=True)
 class _MaterialTextureOutputs:
     base_color: bpy.types.NodeSocket | None = None
+    horizon_color: bpy.types.NodeSocket | None = None
     opacity: bpy.types.NodeSocket | None = None
     diffuse_alpha: bool = False
     diffuse_alpha_mode: str | None = None
@@ -215,6 +217,8 @@ def _texture_roles(material: MdnMaterial) -> tuple[str, ...]:
             "diffuse",
             "specular_gradient",
         )
+    if _uses_sky_dome_presentation(material):
+        return ("diffuse", "horizon")
     shader = material.flags & 0xFF
     no_specular = bool((material.flags >> 17) & 1)
     has_environment = bool((material.flags >> 20) & 1)
@@ -258,7 +262,7 @@ def _texture_roles(material: MdnMaterial) -> tuple[str, ...]:
         0x50: ("specular_gradient",),
         0x51: ("specular_gradient",),
         0x52: ("specular_gradient", "environment"),
-        0x60: ("specular_gradient", "incidence"),
+        0x60: ("specular_gradient", "environment"),
         0x61: ("specular_gradient", "incidence"),
         0xA0: ("unknown", "unknown", "unknown"),
         0xA2: ("environment",),
@@ -367,6 +371,17 @@ def _uses_diffuse_alpha(
     )
 
 
+def _uses_sky_dome_presentation(material: MdnMaterial) -> bool:
+    return material.flags == 0x00100060 and material.texture_count == 2
+
+
+def _uses_control_parameter_0(material: MdnMaterial) -> bool:
+    """Match materials whose first parameter is control data, not a color."""
+    return _uses_variant_50_color_presentation(material) or (
+        material.flags == 0x00000060 and material.texture_count == 5
+    )
+
+
 def _diffuse_alpha_mode(
     material: MdnMaterial,
     texture_source: TextureSource,
@@ -377,7 +392,6 @@ def _diffuse_alpha_mode(
     inferred_tree_mask: bool = False,
     variant_50_vegetation: bool = False,
     inferred_hair_mask: bool = False,
-    inferred_scripted_overlay: bool = False,
     object_alpha_mode: str | None = None,
 ) -> str | None:
     if texture_source.format not in _ALPHA_CAPABLE_TEXTURE_FORMATS:
@@ -391,8 +405,6 @@ def _diffuse_alpha_mode(
         return object_alpha_mode
     if inferred_tree_mask or variant_50_vegetation or inferred_hair_mask:
         return _DIFFUSE_ALPHA_MASKED
-    if inferred_scripted_overlay:
-        return _DIFFUSE_ALPHA_BLENDED
     if shader in {0xE0, 0xE1} and material.texture_count == 1:
         return _DIFFUSE_ALPHA_BLENDED
     if material.flags == 0x00100010 and material.texture_count == 1:
@@ -427,7 +439,14 @@ def _diffuse_alpha_mode(
 
 
 _COLOR_TEXTURE_ROLES = frozenset(
-    {"diffuse", "layer", "environment", "opacity", "secondary_color"}
+    {
+        "diffuse",
+        "environment",
+        "horizon",
+        "layer",
+        "opacity",
+        "secondary_color",
+    }
 )
 
 
@@ -541,7 +560,6 @@ def _new_texture_nodes(
     inferred_tree_mask: bool,
     inferred_variant_50_vegetation: bool,
     inferred_hair_mask: bool,
-    inferred_scripted_overlay: bool,
     object_alpha_mode: str | None,
 ) -> _MaterialTextureOutputs:
     nodes = material.node_tree.nodes
@@ -590,6 +608,10 @@ def _new_texture_nodes(
                 continue
             image = _missing_texture_image(texture.name_hash, role)
             missing = True
+        if _uses_sky_dome_presentation(source_material):
+            # Sky alpha is near zero but is not opacity. Straight alpha would
+            # make Blender multiply it into the color and blacken the sky.
+            image.alpha_mode = "CHANNEL_PACKED"
 
         slot_frame = _new_texture_slot_frame(
             nodes,
@@ -613,7 +635,7 @@ def _new_texture_nodes(
         image_node["mgs4_missing_texture"] = missing
 
         uv_node = nodes.new("ShaderNodeUVMap")
-        uv_node.uv_map = "UV1" if use_uv_1 else "UV0"
+        uv_node.uv_map = "UV1" if use_uv_1 or role == "horizon" else "UV0"
         uv_node.parent = slot_frame
         uv_node.location = (0.0, 0.0)
         mapping = nodes.new("ShaderNodeMapping")
@@ -641,7 +663,6 @@ def _new_texture_nodes(
                     inferred_tree_mask=inferred_tree_mask,
                     variant_50_vegetation=inferred_variant_50_vegetation,
                     inferred_hair_mask=inferred_hair_mask,
-                    inferred_scripted_overlay=inferred_scripted_overlay,
                     object_alpha_mode=object_alpha_mode,
                 )
             )
@@ -649,6 +670,9 @@ def _new_texture_nodes(
                 outputs.opacity = image_node.outputs["Alpha"]
                 outputs.diffuse_alpha = True
                 outputs.diffuse_alpha_mode = diffuse_alpha_mode
+        elif role == "horizon":
+            if not missing:
+                outputs.horizon_color = image_node.outputs["Color"]
         elif (
             role == "layer"
             and options.layer_mode == LAYER_MODE_PREVIEW
@@ -1011,20 +1035,6 @@ def _material_inferred_hair_masks(
     )
 
 
-def _material_inferred_scripted_overlays(
-    model: MdnModel,
-    render_families: tuple[frozenset[int], ...],
-    alpha_render_states: tuple[bool, ...],
-) -> tuple[bool, ...]:
-    return tuple(
-        material.flags == 0x00000060
-        and material.texture_count == 5
-        and render_families[material_index] == frozenset({0x05})
-        and alpha_render_states[material_index]
-        for material_index, material in enumerate(model.materials)
-    )
-
-
 def _material_inferred_detail_decals(
     model: MdnModel,
     render_families: tuple[frozenset[int], ...],
@@ -1053,15 +1063,24 @@ def _connect_material_presentation(
     nodes = material.node_tree.nodes
     links = material.node_tree.links
     use_vertex_color = options.use_vertex_color and vertex_support.rgb
+    # Sky domes store the horizon blend weight in vertex alpha, not opacity.
+    use_horizon_blend = (
+        texture_outputs.base_color is not None
+        and texture_outputs.horizon_color is not None
+        and vertex_support.alpha
+    )
     use_vertex_alpha = (
-        options.use_vertex_alpha or inferred_detail_decal
-    ) and vertex_support.alpha
+        (options.use_vertex_alpha or inferred_detail_decal)
+        and vertex_support.alpha
+        and not use_horizon_blend
+    )
     vertex_node = None
     presentation_frame = None
 
     if (
         use_vertex_color
         or use_vertex_alpha
+        or use_horizon_blend
         or variant_e1_tint is not None
         or variant_a5_tint is not None
     ):
@@ -1100,13 +1119,25 @@ def _connect_material_presentation(
         links.new(base_color_output, tint.inputs[1])
         base_color_output = tint.outputs["Color"]
 
-    if use_vertex_color or use_vertex_alpha:
+    if use_vertex_color or use_vertex_alpha or use_horizon_blend:
         vertex_node = nodes.new("ShaderNodeVertexColor")
         vertex_node.name = "MGS4_Vertex_Color"
         vertex_node.label = "MGS4 Vertex Color"
         vertex_node.layer_name = "Color"
         vertex_node.parent = presentation_frame
         vertex_node.location = (0.0, 0.0)
+
+    if use_horizon_blend and vertex_node is not None:
+        blend = nodes.new("ShaderNodeMixRGB")
+        blend.name = "MGS4_Sky_Horizon_Blend"
+        blend.label = "Zenith to Horizon by Vertex Alpha"
+        blend.blend_type = "MIX"
+        blend.parent = presentation_frame
+        blend.location = (0.0, 180.0)
+        links.new(vertex_node.outputs["Alpha"], blend.inputs[0])
+        links.new(base_color_output, blend.inputs[1])
+        links.new(texture_outputs.horizon_color, blend.inputs[2])
+        base_color_output = blend.outputs["Color"]
 
     if use_vertex_color and vertex_node is not None:
         multiply = nodes.new("ShaderNodeMixRGB")
@@ -1154,6 +1185,7 @@ def _connect_material_presentation(
     material["mgs4_inferred_detail_decal"] = inferred_detail_decal
     material["mgs4_vertex_color_enabled"] = use_vertex_color
     material["mgs4_vertex_alpha_enabled"] = use_vertex_alpha
+    material["mgs4_sky_horizon_blend"] = use_horizon_blend
     material["mgs4_diffuse_alpha_enabled"] = texture_outputs.diffuse_alpha
     material["mgs4_diffuse_alpha_mode"] = (
         texture_outputs.diffuse_alpha_mode or "NONE"
@@ -1198,11 +1230,6 @@ def _build_materials(
         render_families,
         alpha_render_states,
     )
-    inferred_scripted_overlays = _material_inferred_scripted_overlays(
-        model,
-        render_families,
-        alpha_render_states,
-    )
     inferred_detail_decals = _material_inferred_detail_decals(
         model,
         render_families,
@@ -1236,9 +1263,6 @@ def _build_materials(
         material["mgs4_inferred_hair_mask"] = inferred_hair_masks[
             material_index
         ]
-        material["mgs4_inferred_scripted_overlay"] = (
-            inferred_scripted_overlays[material_index]
-        )
         material["mgs4_object_alpha_mode"] = (
             object_alpha_modes[material_index] or "NONE"
         )
@@ -1274,7 +1298,7 @@ def _build_materials(
 
         diffuse = (
             (0.8, 0.8, 0.8, 1.0)
-            if variant_50_color_presentation
+            if _uses_control_parameter_0(source)
             else _safe_diffuse_color(source.parameters[0])
         )
         if variant_a5_tint is not None:
@@ -1319,7 +1343,6 @@ def _build_materials(
                 inferred_tree_masks[material_index],
                 inferred_variant_50_vegetation[material_index],
                 inferred_hair_masks[material_index],
-                inferred_scripted_overlays[material_index],
                 object_alpha_modes[material_index],
             )
         if variant_a5_translucency is not None:

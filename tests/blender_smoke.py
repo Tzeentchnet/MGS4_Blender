@@ -21,9 +21,9 @@ from mgs4_remastered_importer.blender_import import (  # noqa: E402
     _load_texture_image,
     _material_alpha_render_states,
     _material_inferred_hair_masks,
-    _material_inferred_scripted_overlays,
     _material_inferred_tree_masks,
     _material_render_families,
+    _mesh_alpha_mode,
     _texture_roles,
     _uses_diffuse_alpha,
     _variant_a5_tint,
@@ -161,7 +161,7 @@ with tempfile.TemporaryDirectory() as temporary:
             if node.bl_idname == "ShaderNodeBsdfPrincipled"
         ).inputs["Alpha"].is_linked
     }
-    assert alpha_linked_materials == {0x00890BE2}
+    assert alpha_linked_materials == {0x00890BE2, 0x004B0D4D}
     normal_nodes = [
         node
         for material in bpy.data.materials
@@ -1714,17 +1714,6 @@ with tempfile.TemporaryDirectory() as temporary:
         )
         if inferred
     } == {5, 6, 25, 26, 27, 28, 29}
-    assert {
-        index
-        for index, inferred in enumerate(
-            _material_inferred_scripted_overlays(
-                hair_blood_model,
-                hair_blood_families,
-                hair_blood_states,
-            )
-        )
-        if inferred
-    } == {30, 32}
     no_alpha_state_model = replace(
         hair_blood_model,
         meshes=tuple(
@@ -1753,13 +1742,11 @@ with tempfile.TemporaryDirectory() as temporary:
         )
         if inferred
     } == {5, 6, 25, 26, 27, 29}
-    assert not any(
-        _material_inferred_scripted_overlays(
-            no_alpha_state_model,
-            no_alpha_state_families,
-            no_alpha_states,
-        )
-    )
+    blood_source = hair_blood_model.materials[32]
+    assert _mesh_alpha_mode(blood_source, 0x05011010) == "BLENDED"
+    assert _mesh_alpha_mode(blood_source, 0x05010010) == "BLENDED"
+    assert _mesh_alpha_mode(blood_source, 0x00001000) == "MASKED"
+    assert _mesh_alpha_mode(blood_source, 0x00000000) is None
     a3_source = hair_blood_model.materials[27]
     a3_dxt1_texture = hair_blood_model.textures[
         a3_source.texture_indices[1]
@@ -1873,9 +1860,7 @@ with tempfile.TemporaryDirectory() as temporary:
         assert imported_material["mgs4_diffuse_alpha_enabled"]
         assert imported_material["mgs4_diffuse_alpha_mode"] == alpha_mode
         assert imported_material["mgs4_inferred_hair_mask"] == hair_mask
-        assert imported_material[
-            "mgs4_inferred_scripted_overlay"
-        ] == (not hair_mask)
+        assert imported_material["mgs4_object_alpha_mode"] == alpha_mode
         assert imported_material.surface_render_method == (
             "DITHERED" if hair_mask else "BLENDED"
         )
@@ -1893,6 +1878,103 @@ with tempfile.TemporaryDirectory() as temporary:
             & 0xFFFFFFFF
             == diffuse_hash
         )
+
+    # One variant-0x60 material is opaque, masked, and blended on this vehicle.
+    vehicle_model = parse_mdn(
+        archive.fetch("common/stage/stage01/s01a20l/cache/00386203.mdn")
+    )
+    vehicle_import = import_mdn_model(
+        bpy.context,
+        vehicle_model,
+        name="MGS4_VARIANT_60_VEHICLE",
+        resolver=resolver,
+    )
+    vehicle_modes = {}
+    for mesh_object in vehicle_import.objects:
+        if mesh_object.type != "MESH":
+            continue
+        for slot in mesh_object.material_slots:
+            if slot.material["mgs4_name_hash"] & 0xFFFFFFFF == 0x0007439A:
+                vehicle_modes[mesh_object["mgs4_mesh_index"]] = slot.material
+    assert {
+        mesh_index: material["mgs4_diffuse_alpha_mode"]
+        for mesh_index, material in vehicle_modes.items()
+    } == {1: "NONE", 2: "MASKED", 11: "BLENDED"}
+    lamp_material = vehicle_modes[11]
+    assert lamp_material.surface_render_method == "BLENDED"
+    assert all(
+        abs(component - 0.8) < 1e-6
+        for component in lamp_material.diffuse_color[:3]
+    )
+    assert [
+        (node["mgs4_role"], node.image.colorspace_settings.name)
+        for node in sorted(
+            (
+                node
+                for node in lamp_material.node_tree.nodes
+                if node.bl_idname == "ShaderNodeTexImage"
+            ),
+            key=lambda node: node.parent["mgs4_slot"],
+        )
+    ] == [
+        ("diffuse", "sRGB"),
+        ("normal", "Non-Color"),
+        ("specular", "Non-Color"),
+        ("specular_gradient", "Non-Color"),
+        ("environment", "sRGB"),
+    ]
+
+    sky_model = parse_mdn(
+        archive.fetch("common/stage/stage00/s00a10l/cache/003176fc.mdn")
+    )
+    assert {
+        (source.flags, source.texture_count) for source in sky_model.materials
+    } == {(0x00100060, 2)}
+    for use_vertex_alpha in (False, True):
+        sky_import = import_mdn_model(
+            bpy.context,
+            sky_model,
+            name="MGS4_VARIANT_60_SKY",
+            resolver=resolver,
+            material_options=MaterialImportOptions(
+                use_vertex_alpha=use_vertex_alpha,
+            ),
+        )
+        assert not sky_import.warnings
+        sky_materials = [
+            slot.material
+            for mesh_object in sky_import.objects
+            if mesh_object.type == "MESH"
+            for slot in mesh_object.material_slots
+        ]
+        assert len(sky_materials) == 2
+        for material in sky_materials:
+            assert material["mgs4_sky_horizon_blend"]
+            assert not material["mgs4_vertex_alpha_enabled"]
+            sky_principled = next(
+                node
+                for node in material.node_tree.nodes
+                if node.bl_idname == "ShaderNodeBsdfPrincipled"
+            )
+            assert not sky_principled.inputs["Alpha"].is_linked
+            assert not sky_principled.inputs["Normal"].is_linked
+            blend = material.node_tree.nodes["MGS4_Sky_Horizon_Blend"]
+            weight, zenith, horizon = (
+                blend.inputs[index].links[0] for index in range(3)
+            )
+            assert weight.from_node.bl_idname == "ShaderNodeVertexColor"
+            assert weight.from_socket.name == "Alpha"
+            for link, role, uv_map in (
+                (zenith, "diffuse", "UV0"),
+                (horizon, "horizon", "UV1"),
+            ):
+                image_node = link.from_node
+                assert image_node["mgs4_role"] == role
+                assert image_node.image.colorspace_settings.name == "sRGB"
+                assert image_node.image.alpha_mode == "CHANNEL_PACKED"
+                mapping = image_node.inputs["Vector"].links[0].from_node
+                uv_node = mapping.inputs["Vector"].links[0].from_node
+                assert uv_node.uv_map == uv_map
 
     detail_geometry_source = vegetation_model.meshes[48]
     assert detail_geometry_source.info.flags >> 24 == 0x15
