@@ -200,6 +200,10 @@ Blender Z = Game Y
 Positions use the configured scale, which defaults to `0.001`. Normals and
 tangents use the axis conversion without scale.
 
+MDN front faces are wound clockwise. The importer reverses each triangle to
+Blender's counter-clockwise order so face normals agree with the imported
+custom normals.
+
 UV coordinates preserve U and flip V as `1.0 - v`. Meshes use smooth shading
 and retain imported custom normals.
 
@@ -218,6 +222,13 @@ The model creates one root collection named from the MDN filename.
   These groups store inactive scripted alternatives such as livery, equipment,
   and damage-state meshes. In `cwr_hel_def` (`00463172`), groups 8 and 10
   contain coincident alternate UV presentations while group 9 is the default.
+
+- Some alternatives have no hidden flag and import stacked. For example,
+  `stry_apc_def` (`001D698B`) stores three hull digits per position in groups
+  1 through 6; hide the group collections that are not wanted.
+- Meshes with source flag `0x00002000` whose materials have no textures are
+  hidden the same way. These eight known helper hulls, such as
+  `008D69BD_Mesh_003`, are crude solids that would cover the real model.
 
 The MDN mesh position is retained as `mgs4_position`; it is not applied as a
 separate object transform.
@@ -251,6 +262,7 @@ unsigned value is required.
 | Mesh object | `mgs4_group_index` | Source group index |
 | Mesh object | `mgs4_skin_index` | Source skin palette index |
 | Mesh object | `mgs4_position` | Source mesh position vector |
+| Mesh object | `mgs4_default_hidden` | Untextured `0x00002000` helper hull is hidden by default |
 
 ## Current limits
 

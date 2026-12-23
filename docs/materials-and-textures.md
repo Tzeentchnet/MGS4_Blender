@@ -216,8 +216,8 @@ non-metallic.
 - Every resolved texture receives an Image Texture, UV Map, and Mapping node.
 - MDN scale and offset values drive the Mapping node. Every model in the PC
   release stores the identity transform, so other values are untested.
-- `diffuse`, `layer`, `environment`, and `secondary_color` roles use sRGB
-  Images. Normal, specular, opacity, incidence, gradient, and unknown roles
+- `diffuse`, `layer`, `environment`, `opacity`, and `secondary_color` roles use
+  sRGB Images. Normal, specular, incidence, gradient, and unknown roles
   use Non-Color Images.
 - Blender Images are keyed by region, texture hash, dimensions, and
   `COLOR`/`DATA` interpretation. If one game texture hash is used in both
@@ -263,7 +263,11 @@ non-metallic.
   opacity `0.3999` and roughness `0.09998`. Corpus uses include glasses,
   visors, champagne glass, and vehicle windows. Parameter 2 W boundary values
   of zero and one remain unchanged because those occurrences represent
-  distinct fully reflective or opaque presentations. The environment node
+  distinct fully reflective or opaque presentations. Parameter 2 RGB tints
+  the diffuse texture at every opacity: helicopter glass is green or
+  blue-gray, while the opaque windows of truck `00F096F2` are black. The
+  parameter meaning is inferred from its values across all uses. The
+  environment node
   remains available but unconnected until its reflection mapping is known.
 - Two- or three-texture materials with flags `0x00120000` or `0x00120002`
   are inferred as terrain-detail decals when all of their mesh users belong
@@ -300,6 +304,27 @@ non-metallic.
   `00846B09_Mesh_009`, its paired mesh 10, and `00846B09_Mesh_022`.
   Transparency overlap is disabled for these overlays, and DXT1 counterparts
   remain opaque.
+- Object shaders `0x01`, `0x02`, `0x03`, `0x04`, `0x06`, `0x10`, `0x13`,
+  `0x32`, `0x41`, `0x50`, `0x51`, `0x52`, `0x61`, `0xA0`, `0xA3`, and `0xAB`,
+  with or without flag `0x00001000` and no other high flags, take their
+  diffuse-alpha mode from the mesh. Render-state bit `0x00000010` selects
+  blending, with or without bit `0x00001000`; bit `0x00001000` alone selects a
+  dithered mask. This covers the emblems of `humv_car_def_g` (`0091D1F0`), the
+  brake discs of `bonn_bik_def` (`00126129`), the lace hem of `00D34AB6`, and
+  fur cards on `cuy_def` (`00C136B7`). Meshes with neither bit stay opaque
+  even when they share the material and overlap transparent texels, so a
+  material used in several modes is imported as one Blender material per mode.
+- Hair cards using `0x03` or `0xA3` on family-`0x05` meshes stay masked to
+  avoid sorting errors, including when an opaque mesh shares their material.
+- Some models contain only such an overlay and look nearly invisible on their
+  own, so import the base model as well. `00DD9C87` holds the residue on the
+  blade of knife `00DDE1C5`. Variant `0x06` models from Act 4 hold snow, such
+  as `00DAED2E` for rifle `00F925B3`, `006A0D75` for `00B0FC5C`, `0006B717`
+  for `00173008`, and `000BF86B` for Snake model `00BA1C58`.
+- Variant `0xA6` is a transparent coat with slots `opacity`, `normal`, and
+  `environment`. Its opacity texture is read as sRGB; reading it as linear data
+  makes dark coats, such as the clear badge plate on `00126129_Mesh_009`, look
+  milky.
 - Single-texture variants `0xE0` and `0xE1` use alpha-capable diffuse sources
   as blended effect opacity. A corpus scan found 1,025 material entries using
   these variants, with 266 unique textures: all 207 DXT5 sources contain
@@ -448,10 +473,13 @@ unsigned value is required.
 | Material | `mgs4_inferred_variant_50_vegetation` | Exact variant-`0x50` spatial-card vegetation signature matched |
 | Material | `mgs4_inferred_hair_mask` | Variant-`0xA3` or qualified variant-`0x03` character hair-mask signature matched |
 | Material | `mgs4_inferred_scripted_overlay` | Qualified variant-`0x60` scripted overlay uses blended diffuse alpha |
+| Material | `mgs4_object_alpha_mode` | Object-shader alpha mode of the user meshes: `NONE`, `MASKED`, or `BLENDED` |
 | Material | `mgs4_variant_50_color_presentation` | Exact variant-`0x50` slot-2 color presentation is active |
 | Material | `mgs4_variant_a5_translucency` | Fractional variant-`0xA5` material-parameter opacity is active |
 | Material | `mgs4_variant_a5_opacity` | Constant opacity read from variant-`0xA5` parameter 2 W |
 | Material | `mgs4_variant_a5_roughness` | Principled roughness read from variant-`0xA5` parameter 3 W |
+| Material | `mgs4_variant_a5_tint` | Variant-`0xA5` parameter-2 RGB tint is active; white tints are omitted |
+| Material | `mgs4_variant_a5_tint_color` | RGB tint read from variant-`0xA5` parameter 2 |
 | Material | `mgs4_variant_e1_tint` | Variant-`0xE1` parameter-0 RGB tint is active |
 | Material | `mgs4_variant_e1_tint_color` | RGB tint read from variant-`0xE1` parameter 0 |
 | Material | `mgs4_missing_texture_count` | Number of unresolved texture slots |

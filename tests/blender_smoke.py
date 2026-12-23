@@ -26,6 +26,7 @@ from mgs4_remastered_importer.blender_import import (  # noqa: E402
     _material_render_families,
     _texture_roles,
     _uses_diffuse_alpha,
+    _variant_a5_tint,
     _variant_a5_translucency,
     game_transform_matrix,
     import_mdn_model,
@@ -113,6 +114,16 @@ with tempfile.TemporaryDirectory() as temporary:
     assert len(first_mesh.vertices) == len(first_source.vertices)
     assert len(first_mesh.polygons) == len(first_source.triangles)
     assert len(first_mesh.loops) == len(first_source.triangles) * 3
+    for mesh_object in imported.objects:
+        if mesh_object.type != "MESH":
+            continue
+        mesh = mesh_object.data
+        agreeing_corners = sum(
+            mesh.corner_normals[loop_index].vector.dot(polygon.normal) > 0.0
+            for polygon in mesh.polygons
+            for loop_index in polygon.loop_indices
+        )
+        assert agreeing_corners > 0.95 * len(mesh.loops), mesh_object.name
     expected_vertex = (
         first_source.vertices[0][0] * 0.001,
         -first_source.vertices[0][2] * 0.001,
@@ -228,8 +239,17 @@ with tempfile.TemporaryDirectory() as temporary:
     ]
     assert len(opacity_nodes) == 2
     assert all(
-        node.image.colorspace_settings.name == "Non-Color"
+        node.image.colorspace_settings.name == "sRGB"
         for node in opacity_nodes
+    )
+    assert all(
+        {
+            node.get("mgs4_role")
+            for node in material.node_tree.nodes
+            if node.bl_idname == "ShaderNodeTexImage"
+        }
+        == {"opacity", "normal", "environment"}
+        for material in decal_materials
     )
 
     diffuse_alpha_model = parse_mdn(
@@ -1329,6 +1349,240 @@ with tempfile.TemporaryDirectory() as temporary:
         )
         is None
     )
+    assert _variant_a5_tint(glasses_source) is None
+    truck_model = parse_mdn(
+        archive.fetch("common/stage/stage01/s01a00l/cache/00f096f2.mdn")
+    )
+    truck_import = import_mdn_model(
+        bpy.context,
+        truck_model,
+        name="MGS4_VARIANT_A5_TRUCK_WINDOWS",
+        resolver=resolver,
+    )
+    window_material = next(
+        slot.material
+        for mesh_object in truck_import.objects
+        for slot in mesh_object.material_slots
+        if slot.material["mgs4_name_hash"] & 0xFFFFFFFF == 0x003964D5
+    )
+    assert window_material["mgs4_variant_a5_tint"]
+    assert tuple(window_material["mgs4_variant_a5_tint_color"]) == (0, 0, 0)
+    assert not window_material["mgs4_variant_a5_translucency"]
+    window_principled = next(
+        node
+        for node in window_material.node_tree.nodes
+        if node.bl_idname == "ShaderNodeBsdfPrincipled"
+    )
+    assert not window_principled.inputs["Alpha"].is_linked
+    window_tint = window_principled.inputs["Base Color"].links[0].from_node
+    assert window_tint.name == "MGS4_Variant_A5_Tint"
+    assert tuple(window_tint.inputs[2].default_value) == (0, 0, 0, 1)
+    assert window_tint.inputs[1].links[0].from_node.get("mgs4_role") == "diffuse"
+    motorcycle_model = parse_mdn(
+        (data_root / "common" / "mesh" / "pc" / "00126129.mdn").read_bytes()
+    )
+    motorcycle_import = import_mdn_model(
+        bpy.context,
+        motorcycle_model,
+        name="MGS4_VARIANT_61_MOTORCYCLE",
+        resolver=resolver,
+    )
+    object_alpha_hashes = {0x0086EA0D, 0x0075B02A, 0x00FA2167}
+    motorcycle_modes = {}
+    for mesh_object in motorcycle_import.objects:
+        if mesh_object.type != "MESH":
+            continue
+        expected_mode = "NONE"
+        if mesh_object["mgs4_flags"] & 0x00000010:
+            expected_mode = "BLENDED"
+        elif mesh_object["mgs4_flags"] & 0x00001000:
+            expected_mode = "MASKED"
+        source_geometry = motorcycle_model.meshes[
+            mesh_object["mgs4_mesh_index"]
+        ]
+        assert len(mesh_object.material_slots) == len(
+            set(source_geometry.triangle_materials)
+        )
+        for slot in mesh_object.material_slots:
+            material_hash = slot.material["mgs4_name_hash"] & 0xFFFFFFFF
+            object_principled = next(
+                node
+                for node in slot.material.node_tree.nodes
+                if node.bl_idname == "ShaderNodeBsdfPrincipled"
+            )
+            if material_hash not in object_alpha_hashes:
+                continue
+            assert slot.material["mgs4_object_alpha_mode"] == expected_mode
+            assert slot.material["mgs4_diffuse_alpha_mode"] == expected_mode
+            assert object_principled.inputs["Alpha"].is_linked == (
+                expected_mode != "NONE"
+            )
+            motorcycle_modes.setdefault(material_hash, set()).add(
+                (slot.material.name, expected_mode)
+            )
+    assert {mode for _name, mode in motorcycle_modes[0x0086EA0D]} == {
+        "NONE",
+        "MASKED",
+        "BLENDED",
+    }
+    assert len(motorcycle_modes[0x0086EA0D]) == 3
+    assert len(motorcycle_modes[0x0075B02A]) == 1
+    humvee_model = parse_mdn(
+        VpakArchive(
+            data_root / "common" / "stage" / "stage_data_compressed.2.pak"
+        ).fetch("common/stage/stage03/s03a10l/cache/0091d1f0.mdn")
+    )
+    humvee_import = import_mdn_model(
+        bpy.context,
+        humvee_model,
+        name="MGS4_VARIANT_50_HUMVEE_DECALS",
+        resolver=resolver,
+    )
+    decal_material = next(
+        slot.material
+        for mesh_object in humvee_import.objects
+        for slot in mesh_object.material_slots
+        if slot.material["mgs4_name_hash"] & 0xFFFFFFFF == 0x00B9BE91
+    )
+    assert decal_material["mgs4_diffuse_alpha_mode"] == "BLENDED"
+    assert decal_material.surface_render_method == "BLENDED"
+    # Residue, snow, fur, wing, and ice materials on blend-state meshes.
+    overlay_catalog = GameCatalog(data_root)
+    for overlay_name, overlay_flags in (
+        ("00dd9c87.mdn", 0x50),
+        ("00daed2e.mdn", 0x06),
+        ("00c136b7.mdn", 0x13),
+        ("0022aaae.mdn", 0x01),
+        ("00407c62.mdn", 0x03),
+    ):
+        overlay_asset = next(
+            asset
+            for asset in overlay_catalog.assets
+            if asset.virtual_path.endswith(overlay_name)
+        )
+        overlay_import = import_mdn_model(
+            bpy.context,
+            parse_mdn(overlay_catalog.read(overlay_asset)),
+            name=f"MGS4_OVERLAY_{overlay_flags:02X}",
+            resolver=resolver,
+        )
+        overlay_materials = [
+            slot.material
+            for mesh_object in overlay_import.objects
+            if mesh_object.type == "MESH"
+            and mesh_object["mgs4_flags"] & 0x00001010 == 0x00001010
+            for slot in mesh_object.material_slots
+            if slot.material["mgs4_flags"] & 0xFFFFEFFF == overlay_flags
+        ]
+        assert overlay_materials, overlay_name
+        overlay_blended = 0
+        for material in overlay_materials:
+            assert material["mgs4_object_alpha_mode"] == "BLENDED"
+            diffuse_node = next(
+                node
+                for node in material.node_tree.nodes
+                if node.type == "TEX_IMAGE" and node["mgs4_role"] == "diffuse"
+            )
+            # A DXT1 diffuse has no usable alpha and stays opaque.
+            has_alpha = (
+                resolver.resolve(
+                    diffuse_node["mgs4_texture_hash"] & 0xFFFFFFFF,
+                    "common",
+                ).format
+                != FORMAT_DXT1
+            )
+            assert material["mgs4_diffuse_alpha_mode"] == (
+                "BLENDED" if has_alpha else "NONE"
+            ), (overlay_name, material.name)
+            overlay_blended += has_alpha
+        assert overlay_blended, overlay_name
+    # The blend state alone, without the alpha-test state, also blends.
+    dress_asset = next(
+        asset
+        for asset in overlay_catalog.assets
+        if asset.virtual_path.endswith("00d34ab6.mdn")
+    )
+    dress_import = import_mdn_model(
+        bpy.context,
+        parse_mdn(overlay_catalog.read(dress_asset)),
+        name="MGS4_BLEND_ONLY_DRESS",
+        resolver=resolver,
+    )
+    dress_mesh = next(
+        mesh_object
+        for mesh_object in dress_import.objects
+        if mesh_object.type == "MESH"
+        and mesh_object["mgs4_flags"] == 0x05000010
+        and any(
+            slot.material["mgs4_name_hash"] & 0xFFFFFFFF == 0x00609444
+            for slot in mesh_object.material_slots
+        )
+    )
+    assert {
+        slot.material["mgs4_diffuse_alpha_mode"]
+        for slot in dress_mesh.material_slots
+        if slot.material["mgs4_name_hash"] & 0xFFFFFFFF == 0x00609444
+    } == {"BLENDED"}
+    # Untextured helper hulls are imported but hidden.
+    helper_asset = next(
+        asset
+        for asset in overlay_catalog.assets
+        if asset.virtual_path.endswith("008d69bd.mdn")
+    )
+    helper_import = import_mdn_model(
+        bpy.context,
+        parse_mdn(overlay_catalog.read(helper_asset)),
+        name="MGS4_HELPER_HULL",
+        resolver=resolver,
+    )
+    helper_meshes = [
+        mesh_object
+        for mesh_object in helper_import.objects
+        if mesh_object.type == "MESH"
+    ]
+    assert [
+        mesh_object["mgs4_mesh_index"]
+        for mesh_object in helper_meshes
+        if mesh_object["mgs4_default_hidden"]
+    ] == [3]
+    assert all(
+        mesh_object.hide_render == mesh_object["mgs4_default_hidden"]
+        and mesh_object.hide_viewport == mesh_object["mgs4_default_hidden"]
+        for mesh_object in helper_meshes
+    )
+    # Hair cards that share a material with an opaque mesh remain masked.
+    for hair_path in (
+        "ww/stage/slot/00000001/cache/0039157f.mdn",
+        "common/stage/stage02/s02a50l/cache/0063c031.mdn",
+    ):
+        hair_asset = next(
+            asset
+            for asset in overlay_catalog.assets
+            if asset.virtual_path == hair_path
+        )
+        shared_hair_import = import_mdn_model(
+            bpy.context,
+            parse_mdn(overlay_catalog.read(hair_asset)),
+            name="MGS4_SHARED_HAIR",
+            resolver=resolver,
+        )
+        shared_hair_modes: dict[int, set[tuple[bool, str]]] = {}
+        for mesh_object in shared_hair_import.objects:
+            if mesh_object.type != "MESH":
+                continue
+            for slot in mesh_object.material_slots:
+                if slot.material["mgs4_flags"] & 0xFF in {0x03, 0xA3}:
+                    shared_hair_modes.setdefault(
+                        slot.material["mgs4_name_hash"], set()
+                    ).add(
+                        (
+                            mesh_object["mgs4_flags"] >> 24 == 0x05,
+                            slot.material["mgs4_diffuse_alpha_mode"],
+                        )
+                    )
+        assert {(True, "MASKED"), (False, "NONE")} in (
+            shared_hair_modes.values()
+        ), (hair_path, shared_hair_modes)
     glasses_existing = {
         material.as_pointer() for material in bpy.data.materials
     }

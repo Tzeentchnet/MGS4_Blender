@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 from typing import Iterable
@@ -30,6 +30,26 @@ _ALPHA_CAPABLE_TEXTURE_FORMATS = frozenset(
 )
 _DIFFUSE_ALPHA_BLENDED = "BLENDED"
 _DIFFUSE_ALPHA_MASKED = "MASKED"
+# Object shaders whose diffuse alpha follows the mesh render state, keyed by
+# material flags without bit 0x1000, with their texture counts.
+_OBJECT_ALPHA_TEXTURE_COUNTS = {
+    0x01: (3, 4),
+    0x02: (4,),
+    0x03: (4,),
+    0x04: (2, 3),
+    0x06: (5,),
+    0x10: (4,),
+    0x13: (6,),
+    0x32: (4,),
+    0x41: (5,),
+    0x50: (4,),
+    0x51: (4,),
+    0x52: (5,),
+    0x61: (5,),
+    0xA0: (4, 6),
+    0xA3: (2, 3),
+    0xAB: (4,),
+}
 _DETAIL_DECAL_SIGNATURES = frozenset(
     {
         (0x00120000, 2),
@@ -211,13 +231,7 @@ def _texture_roles(material: MdnMaterial) -> tuple[str, ...]:
     roles: list[str] = []
 
     if shader == 0xA6:
-        roles.append("opacity")
-        if not no_specular:
-            roles.append("specular")
-        if not no_normal:
-            roles.append("normal")
-        if has_environment:
-            roles.append("environment")
+        roles.extend(("opacity", "normal", "environment"))
     else:
         roles.append("diffuse")
         if not no_normal:
@@ -306,6 +320,22 @@ def _variant_a5_translucency(
     return opacity, max(0.0, min(1.0, roughness))
 
 
+def _variant_a5_tint(
+    material: MdnMaterial,
+) -> tuple[float, float, float] | None:
+    if (
+        material.flags != 0x000000A5
+        or material.texture_count != 2
+        or len(material.parameters) < 3
+    ):
+        return None
+    color = material.parameters[2][:3]
+    if not all(math.isfinite(component) for component in color):
+        return None
+    tint = tuple(max(0.0, min(1.0, component)) for component in color)
+    return None if tint == (1.0, 1.0, 1.0) else tint
+
+
 def _variant_e1_tint(
     material: MdnMaterial,
 ) -> tuple[float, float, float] | None:
@@ -348,6 +378,7 @@ def _diffuse_alpha_mode(
     variant_50_vegetation: bool = False,
     inferred_hair_mask: bool = False,
     inferred_scripted_overlay: bool = False,
+    object_alpha_mode: str | None = None,
 ) -> str | None:
     if texture_source.format not in _ALPHA_CAPABLE_TEXTURE_FORMATS:
         return None
@@ -356,6 +387,8 @@ def _diffuse_alpha_mode(
     has_environment = bool((material.flags >> 20) & 1)
     if shader == 0x30 and material.texture_count == 1:
         return _DIFFUSE_ALPHA_MASKED
+    if object_alpha_mode is not None:
+        return object_alpha_mode
     if inferred_tree_mask or variant_50_vegetation or inferred_hair_mask:
         return _DIFFUSE_ALPHA_MASKED
     if inferred_scripted_overlay:
@@ -394,7 +427,7 @@ def _diffuse_alpha_mode(
 
 
 _COLOR_TEXTURE_ROLES = frozenset(
-    {"diffuse", "layer", "environment", "secondary_color"}
+    {"diffuse", "layer", "environment", "opacity", "secondary_color"}
 )
 
 
@@ -509,6 +542,7 @@ def _new_texture_nodes(
     inferred_variant_50_vegetation: bool,
     inferred_hair_mask: bool,
     inferred_scripted_overlay: bool,
+    object_alpha_mode: str | None,
 ) -> _MaterialTextureOutputs:
     nodes = material.node_tree.nodes
     links = material.node_tree.links
@@ -608,6 +642,7 @@ def _new_texture_nodes(
                     variant_50_vegetation=inferred_variant_50_vegetation,
                     inferred_hair_mask=inferred_hair_mask,
                     inferred_scripted_overlay=inferred_scripted_overlay,
+                    object_alpha_mode=object_alpha_mode,
                 )
             )
             if outputs.opacity is None and diffuse_alpha_mode is not None:
@@ -745,6 +780,96 @@ def _material_alpha_render_states(
             if 0 <= material_index < len(states):
                 states[material_index] = True
     return tuple(states)
+
+
+def _uses_object_alpha(material: MdnMaterial) -> bool:
+    return material.texture_count in _OBJECT_ALPHA_TEXTURE_COUNTS.get(
+        material.flags & ~0x00001000,
+        (),
+    )
+
+
+def _mesh_alpha_mode(material: MdnMaterial, mesh_flags: int) -> str | None:
+    # Hair cards stay masked, which avoids sorting errors. Variant 0xA3 is
+    # always hair on this family, even without the alpha state.
+    shader = material.flags & 0xFF
+    hair_family = mesh_flags >> 24 == 0x05
+    if hair_family and shader == 0xA3:
+        return _DIFFUSE_ALPHA_MASKED
+    if not mesh_flags & 0x00001010:
+        return None
+    if hair_family and shader == 0x03:
+        return _DIFFUSE_ALPHA_MASKED
+    return (
+        _DIFFUSE_ALPHA_BLENDED
+        if mesh_flags & 0x00000010
+        else _DIFFUSE_ALPHA_MASKED
+    )
+
+
+def _is_helper_mesh(model: MdnModel, geometry) -> bool:
+    """Match untextured hulls that the game never draws as visible surfaces."""
+    material_indices = set(geometry.triangle_materials)
+    return (
+        bool(geometry.info.flags & 0x00002000)
+        and bool(material_indices)
+        and all(
+            0 <= material_index < len(model.materials)
+            and model.materials[material_index].texture_count == 0
+            for material_index in material_indices
+        )
+    )
+
+
+def _split_object_alpha_materials(
+    model: MdnModel,
+) -> tuple[MdnModel, tuple[str | None, ...]]:
+    """Resolve object-shader alpha modes, which the game stores per mesh.
+
+    One material can be opaque, masked, and blended on different meshes, so
+    each additional mode in use receives its own copy of the material.
+    """
+    materials = list(model.materials)
+    modes: list[str | None] = [None] * len(materials)
+    assigned: dict[tuple[int, str | None], int] = {}
+    meshes = []
+    for geometry in model.meshes:
+        remap: dict[int, int] = {}
+        for material_index in sorted(set(geometry.triangle_materials)):
+            if not (
+                0 <= material_index < len(model.materials)
+                and _uses_object_alpha(model.materials[material_index])
+            ):
+                continue
+            mode = _mesh_alpha_mode(
+                model.materials[material_index],
+                geometry.info.flags,
+            )
+            key = (material_index, mode)
+            if key not in assigned:
+                if any(index == material_index for index, _mode in assigned):
+                    assigned[key] = len(materials)
+                    materials.append(model.materials[material_index])
+                    modes.append(mode)
+                else:
+                    assigned[key] = material_index
+                    modes[material_index] = mode
+            remap[material_index] = assigned[key]
+        if any(source != target for source, target in remap.items()):
+            geometry = replace(
+                geometry,
+                triangle_materials=tuple(
+                    remap.get(material_index, material_index)
+                    for material_index in geometry.triangle_materials
+                ),
+            )
+        meshes.append(geometry)
+    if len(materials) == len(model.materials):
+        return model, tuple(modes)
+    return (
+        replace(model, materials=tuple(materials), meshes=tuple(meshes)),
+        tuple(modes),
+    )
 
 
 def _material_masked_diffuse_alpha(
@@ -923,6 +1048,7 @@ def _connect_material_presentation(
     vertex_support: _MaterialVertexColorSupport,
     inferred_detail_decal: bool,
     variant_e1_tint: tuple[float, float, float] | None,
+    variant_a5_tint: tuple[float, float, float] | None,
 ) -> None:
     nodes = material.node_tree.nodes
     links = material.node_tree.links
@@ -937,6 +1063,7 @@ def _connect_material_presentation(
         use_vertex_color
         or use_vertex_alpha
         or variant_e1_tint is not None
+        or variant_a5_tint is not None
     ):
         presentation_frame = nodes.new("NodeFrame")
         presentation_frame.name = "MGS4_Material_Presentation"
@@ -957,6 +1084,19 @@ def _connect_material_presentation(
         tint.location = (0.0, 180.0)
         tint["mgs4_role"] = "material_tint"
         tint["mgs4_parameter"] = "parameter_0_rgb"
+        links.new(base_color_output, tint.inputs[1])
+        base_color_output = tint.outputs["Color"]
+    if variant_a5_tint is not None and base_color_output is not None:
+        tint = nodes.new("ShaderNodeMixRGB")
+        tint.name = "MGS4_Variant_A5_Tint"
+        tint.label = "Variant A5 Texture x Parameter Tint"
+        tint.blend_type = "MULTIPLY"
+        tint.inputs[0].default_value = 1.0
+        tint.inputs[2].default_value = (*variant_a5_tint, 1.0)
+        tint.parent = presentation_frame
+        tint.location = (0.0, 180.0)
+        tint["mgs4_role"] = "material_tint"
+        tint["mgs4_parameter"] = "parameter_2_rgb"
         links.new(base_color_output, tint.inputs[1])
         base_color_output = tint.outputs["Color"]
 
@@ -1027,6 +1167,7 @@ def _build_materials(
     preferred_region: str,
     warnings: list[str],
     options: MaterialImportOptions,
+    object_alpha_modes: tuple[str | None, ...],
 ) -> tuple[bpy.types.Material, ...]:
     materials = []
     vertex_color_support = _material_vertex_color_support(model)
@@ -1072,6 +1213,7 @@ def _build_materials(
             _uses_variant_50_color_presentation(source)
         )
         variant_a5_translucency = _variant_a5_translucency(source)
+        variant_a5_tint = _variant_a5_tint(source)
         variant_e1_tint = _variant_e1_tint(source)
         name = f"MGS4_MAT_{source.name_hash:08X}"
         material = bpy.data.materials.new(name)
@@ -1097,12 +1239,18 @@ def _build_materials(
         material["mgs4_inferred_scripted_overlay"] = (
             inferred_scripted_overlays[material_index]
         )
+        material["mgs4_object_alpha_mode"] = (
+            object_alpha_modes[material_index] or "NONE"
+        )
         material["mgs4_variant_50_color_presentation"] = (
             variant_50_color_presentation
         )
         material["mgs4_variant_a5_translucency"] = (
             variant_a5_translucency is not None
         )
+        material["mgs4_variant_a5_tint"] = variant_a5_tint is not None
+        if variant_a5_tint is not None:
+            material["mgs4_variant_a5_tint_color"] = variant_a5_tint
         material["mgs4_variant_e1_tint"] = variant_e1_tint is not None
         if variant_e1_tint is not None:
             material["mgs4_variant_e1_tint_color"] = variant_e1_tint
@@ -1129,6 +1277,14 @@ def _build_materials(
             if variant_50_color_presentation
             else _safe_diffuse_color(source.parameters[0])
         )
+        if variant_a5_tint is not None:
+            diffuse = (
+                *(
+                    component * tint
+                    for component, tint in zip(diffuse[:3], variant_a5_tint)
+                ),
+                diffuse[3],
+            )
         if variant_a5_translucency is not None:
             diffuse = (*diffuse[:3], variant_a5_translucency[0])
         specular_level, roughness = _legacy_specular(source.parameters[1])
@@ -1164,6 +1320,7 @@ def _build_materials(
                 inferred_variant_50_vegetation[material_index],
                 inferred_hair_masks[material_index],
                 inferred_scripted_overlays[material_index],
+                object_alpha_modes[material_index],
             )
         if variant_a5_translucency is not None:
             opacity_node = nodes.new("ShaderNodeValue")
@@ -1185,6 +1342,7 @@ def _build_materials(
             vertex_color_support[material_index],
             inferred_detail_decals[material_index],
             variant_e1_tint,
+            variant_a5_tint,
         )
         materials.append(material)
     return tuple(materials)
@@ -1377,6 +1535,9 @@ def _create_mesh_data(
         geometry.triangles,
         dtype=np.int32,
     ).reshape((-1, 3))
+    # MDN front faces are clockwise; Blender expects counter-clockwise. Without
+    # this, face normals oppose the imported custom normals.
+    triangles = triangles[:, (0, 2, 1)]
 
     mesh.vertices.add(len(vertices))
     if len(vertices):
@@ -1430,6 +1591,7 @@ def import_mdn_model(
     material_options: MaterialImportOptions | None = None,
 ) -> ModelImportResult:
     material_options = material_options or MaterialImportOptions()
+    model, object_alpha_modes = _split_object_alpha_materials(model)
     warnings: list[str] = []
     root = bpy.data.collections.new(name)
     (parent_collection or context.collection).children.link(root)
@@ -1448,6 +1610,7 @@ def import_mdn_model(
         preferred_region,
         warnings,
         material_options,
+        object_alpha_modes,
     )
     armature_object, bone_names = _create_armature(model, name, scale, root)
     group_collections = _create_group_collections(model, root)
@@ -1486,6 +1649,10 @@ def import_mdn_model(
         mesh_object["mgs4_group_index"] = geometry.info.group_index
         mesh_object["mgs4_skin_index"] = geometry.info.skin_index
         mesh_object["mgs4_position"] = list(geometry.info.position)
+        default_hidden = _is_helper_mesh(model, geometry)
+        mesh_object["mgs4_default_hidden"] = default_hidden
+        mesh_object.hide_viewport = default_hidden
+        mesh_object.hide_render = default_hidden
         _assign_skin(mesh_object, geometry, bone_names, armature_object)
         objects.append(mesh_object)
 

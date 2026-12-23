@@ -207,10 +207,16 @@ Model, Stage Area, and Mission imports expose three presentation controls:
   their source format carries alpha. Variant `0xE1` additionally applies
   material parameter 0 RGB as a color tint, restoring lights and effects such
   as those on `cwr_hel_def`.
+- Object shaders without environment-layer flags follow each mesh's render
+  state: opaque, masked, or blended. This covers vehicle emblems, motorcycle
+  brake discs, visors, and fur. A material used in several modes is imported
+  once per mode. Models that hold only a residue or snow overlay look nearly
+  invisible without their base model.
 - Two-texture variant-`0xA5` reflective materials use fractional material
   parameter 2 W as blended opacity and parameter 3 W as roughness. This
   restores translucent glasses, visors, and vehicle windows whose diffuse
-  textures intentionally contain no alpha mask.
+  textures intentionally contain no alpha mask. Parameter 2 RGB tints the
+  glass, including fully opaque windows.
 - **Vertex Color RGB** multiplies Base Color by the mesh's `Color` attribute
   when every mesh using that material has compatible, meaningful RGB data.
   All-zero legacy RGB channels are ignored so they cannot black out resolved
