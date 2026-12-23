@@ -593,7 +593,12 @@ with tempfile.TemporaryDirectory() as temporary:
     )
     assert high_flag_material.diffuse_color[3] == 1.0
     assert high_flag_principled.inputs["Alpha"].default_value == 1.0
-    assert not high_flag_principled.inputs["Alpha"].is_linked
+    # The texture background around the fish is cut away.
+    assert high_flag_material["mgs4_inferred_cutout"]
+    assert high_flag_material["mgs4_diffuse_alpha_mode"] == "MASKED"
+    assert high_flag_principled.inputs["Alpha"].links[0].from_node.get(
+        "mgs4_role"
+    ) == "diffuse"
     settings.search_text = ""
     bpy.context.view_layer.objects.active = character_armature
 

@@ -199,6 +199,9 @@ Model, Stage Area, and Mission imports expose three presentation controls:
   `0x00100010` signature receives a dithered diffuse-alpha branch mask.
   Lower-density grime, drip, and smear geometry with the same material flags
   remains blended.
+- Leaves, petals, nets, barbed wire, and wall pipes on meshes without an alpha
+  state receive dithered masks when their diffuse alpha runs from fully
+  transparent to fully opaque. Packed gray alpha leaves them opaque.
 - Character hair and fur use dithered diffuse-alpha masks for verified
   family-`0x05` variant-`0xA3` materials and state-qualified variant-`0x03`
   materials.

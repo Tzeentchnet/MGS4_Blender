@@ -290,8 +290,9 @@ non-metallic.
   disabled. Vertex alpha is connected automatically even when the general
   **Vertex Color Alpha** option is off. An alpha-capable diffuse texture is
   multiplied by vertex alpha; DXT1 materials use vertex alpha alone.
-- Single-texture variant `0x30` materials with an alpha-capable source use the
-  diffuse image alpha as a vegetation-card mask. They use Blender's dithered
+- Single-texture variant `0x30` and two-texture variant `0x31` materials with
+  an alpha-capable source use the diffuse image alpha as a vegetation-card
+  mask. They use Blender's dithered
   rendering with transparency overlap enabled so intersecting cards remain
   visible.
 - Three-texture materials with exact flags `0x00100050` are also inferred as
@@ -301,6 +302,15 @@ non-metallic.
   signature selects plant clusters such as `0078B3B0` and `0078B3F0` while
   excluding thin planar effects with the same material flags. Alpha-capable
   diffuse sources use dithered masks with transparency overlap enabled.
+- Some cutouts sit on meshes that carry neither render-state bit
+  `0x00001000` nor `0x00000010`. Variant `0x01` materials with three or four
+  textures, three-texture `0x00100050` materials, and four-texture
+  `0x00110000` materials then use a dithered mask when the diffuse alpha runs
+  the full range from transparent to opaque. This covers the branches of trees
+  `00873CB3` and `00E5B2EE`, the wall pipes and window ledge of `0085FF3C`,
+  petals, nets, and barbed wire. Alpha that never reaches both ends, such as
+  the gray alpha of texture `000991A3` on `0093E7B3`, is packed data and leaves
+  the material opaque.
 - Three-texture variant `0xA3` materials used exclusively by render-family
   `0x05` use alpha-capable diffuse sources as dithered hair or fur masks. The
   variant itself is the discriminator because verified hair can omit mesh
@@ -319,9 +329,10 @@ non-metallic.
   blending, with or without bit `0x00001000`; bit `0x00001000` alone selects a
   dithered mask. This covers the emblems of `humv_car_def_g` (`0091D1F0`), the
   brake discs of `bonn_bik_def` (`00126129`), the lace hem of `00D34AB6`, and
-  fur cards on `cuy_def` (`00C136B7`). Meshes with neither bit stay opaque
-  even when they share the material and overlap transparent texels, so a
-  material used in several modes is imported as one Blender material per mode.
+  fur cards on `cuy_def` (`00C136B7`). Except for the variant `0x01` cutouts
+  above, meshes with neither bit stay opaque even when they share the material
+  and overlap transparent texels, so a material used in several modes is
+  imported as one Blender material per mode.
 - Five-texture variant `0x60` covers glass, lamp lenses, gems, and blood or
   liquid overlays. In all 194 mesh uses, bit `0x00000010` is set exactly when
   the mesh samples transparent texels. Examples are the windows of `00403C1A`,
@@ -532,6 +543,7 @@ unsigned value is required.
 | Material | `mgs4_inferred_tree_mask` | Exact variant-`0x10` dense spatial-tree signature matched |
 | Material | `mgs4_inferred_variant_50_vegetation` | Exact variant-`0x50` spatial-card vegetation signature matched |
 | Material | `mgs4_inferred_hair_mask` | Variant-`0xA3` or qualified variant-`0x03` character hair-mask signature matched |
+| Material | `mgs4_inferred_cutout` | Full-range diffuse alpha masks a material whose meshes carry no alpha state |
 | Material | `mgs4_object_alpha_mode` | Object-shader alpha mode of the user meshes: `NONE`, `MASKED`, or `BLENDED` |
 | Material | `mgs4_variant_50_color_presentation` | Exact variant-`0x50` slot-2 color presentation is active |
 | Material | `mgs4_variant_a5_translucency` | Fractional variant-`0xA5` material-parameter opacity is active |

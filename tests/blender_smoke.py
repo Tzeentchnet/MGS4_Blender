@@ -203,7 +203,12 @@ with tempfile.TemporaryDirectory() as temporary:
     )
     assert high_flag_material.diffuse_color[3] == 1.0
     assert high_flag_principled.inputs["Alpha"].default_value == 1.0
-    assert not high_flag_principled.inputs["Alpha"].is_linked
+    # The texture background around the fish is cut away.
+    assert high_flag_material["mgs4_inferred_cutout"]
+    assert high_flag_material["mgs4_diffuse_alpha_mode"] == "MASKED"
+    assert high_flag_principled.inputs["Alpha"].links[0].from_node.get(
+        "mgs4_role"
+    ) == "diffuse"
 
     decal_model = parse_mdn(
         (
@@ -2014,6 +2019,68 @@ with tempfile.TemporaryDirectory() as temporary:
                 exponent = factor.inputs[1].links[0]
                 assert exponent.from_node == source_link.from_node
                 assert exponent.from_socket.name == "Alpha"
+
+    # Alpha cuts these materials out although their meshes have no alpha state.
+    # Material 002765EB on the last model samples packed gray alpha and has to
+    # stay opaque.
+    cutout_catalog = GameCatalog(data_root)
+    for path_suffix, expected_cutouts in (
+        ("s00a10l/cache/00873cb3.mdn", {(0x00000001, None): "MASKED"}),
+        ("0000001e/cache/00be63cc.mdn", {(0x00100031, None): "MASKED"}),
+        (
+            "00000001/cache/0085ff3c.mdn",
+            {
+                (0x00100050, None): "MASKED",
+                (0x00110000, None): "MASKED",
+            },
+        ),
+        (
+            "/0093e7b3.mdn",
+            {
+                (0x00000001, 0x00C7D9C2): "MASKED",
+                (0x00000001, 0x002765EB): "NONE",
+            },
+        ),
+    ):
+        cutout_asset = next(
+            asset
+            for asset in cutout_catalog.assets
+            if asset.virtual_path.endswith(path_suffix)
+        )
+        cutout_model = parse_mdn(cutout_catalog.read(cutout_asset))
+        cutout_import = import_mdn_model(
+            bpy.context,
+            cutout_model,
+            name=f"MGS4_CUTOUT_{cutout_asset.virtual_path[-12:-4]}",
+            resolver=resolver,
+        )
+        assert not cutout_import.warnings
+        found_modes: dict[tuple[int, int | None], set[str]] = {}
+        for mesh_object in cutout_import.objects:
+            if (
+                mesh_object.type != "MESH"
+                or mesh_object["mgs4_flags"] & 0x00001010
+            ):
+                continue
+            for polygon in mesh_object.data.polygons:
+                material = mesh_object.data.materials[polygon.material_index]
+                mode = material["mgs4_diffuse_alpha_mode"]
+                flags = material["mgs4_flags"] & 0xFFFFFFFF
+                name_hash = material["mgs4_name_hash"] & 0xFFFFFFFF
+                for key in ((flags, None), (flags, name_hash)):
+                    found_modes.setdefault(key, set()).add(mode)
+                principled = next(
+                    node
+                    for node in material.node_tree.nodes
+                    if node.bl_idname == "ShaderNodeBsdfPrincipled"
+                )
+                assert principled.inputs["Alpha"].is_linked == (mode != "NONE")
+        for key, expected_mode in expected_cutouts.items():
+            assert expected_mode in found_modes[key], (
+                path_suffix,
+                found_modes,
+            )
+            assert key[1] is None or found_modes[key] == {expected_mode}
 
     cloud_catalog = GameCatalog(data_root)
     cloud_model = parse_mdn(
